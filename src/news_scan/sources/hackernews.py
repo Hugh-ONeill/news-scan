@@ -104,3 +104,23 @@ def top_comments(object_id: str, n: int, each_chars: int = 700) -> list[str]:
         if len(out) >= n:
             break
     return out
+
+
+def window(hours: int, min_points: int, max_items: int, source: str) -> list[Item]:
+    """Stories created in the last `hours` with at least `min_points`, best
+    first. Two uses: a 24 h top list (catches stories that peaked overnight and
+    fell off the front page before the morning run), and a short rising window
+    (catches a launch in its first hours, before it is anyone's headline)."""
+    since = int(time.time()) - hours * 3600
+    try:
+        hits = get(f"{ALGOLIA}/search", params={
+            "tags": "story",
+            "numericFilters": f"created_at_i>{since},points>={min_points}",
+            "hitsPerPage": max_items,
+        }).json()["hits"]
+    except Exception as e:
+        log.warning("hn window %dh failed: %s", hours, e)
+        return []
+    items = [_item(h, source) for h in hits]
+    log.info("hn %s (%dh, >=%d pts): %d stories", source, hours, min_points, len(items))
+    return items

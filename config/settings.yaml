@@ -74,6 +74,15 @@ sources:
   hn_search_min_points: 2
   hn_search_max_per_query: 10
   hn_queries: []
+  # Top stories of the last 24 h (catches overnight peaks off the front page).
+  hn_top24: true
+  hn_top24_min_points: 150
+  # Young stories gaining fast: a launch in its first hours.
+  hn_rising: true
+  hn_rising_hours: 8
+  hn_rising_min_points: 40
+  # Narrow repo search, so an hours-old climber isn't crowded out by week-old giants.
+  github_recent_days: 3
 
 # "Discuss" (dashboard button / `news-scan discuss`): opens a terminal window
 # with a conversation seeded by a briefing file (reports/discuss/<date>-<slug>.md)
@@ -88,3 +97,22 @@ discuss:
   claude_args: []
   terminal: kitty
   local_think: false
+
+# Breakouts: things blowing up, surfaced REGARDLESS of fit score (as long as
+# relevance clears min_relevance). Added 2026-09-18 after the JEV launch post
+# (1880 pts, top 0.7% of the week on HN) was seen on day one but scored 55 and
+# folded under the cutoff because its actionability gate was low. Thresholds
+# calibrated on a week of real HN + 11 days of new GitHub repos; see
+# config.BreakoutConfig. The intraday `news-scan watch` timer checks for these
+# every two hours and notifies.
+breakout:
+  hn_points: 500              # ~6/day on HN
+  hn_velocity: 60             # points/hour while young...
+  hn_velocity_min_points: 80  # ...with at least this many points...
+  hn_velocity_max_age_h: 8    # ...and at most this old
+  gh_new_stars_per_hour: 40   # new repo (<= gh_new_max_age_h old) climbing this fast
+  gh_new_min_stars: 300
+  gh_new_max_age_h: 72
+  gh_trending_stars_today: 1500   # ~p95 of trending
+  min_relevance: 50
+  watch_deep_max: 2           # rundowns per watch run for fresh breakouts

@@ -11,18 +11,20 @@ import socket
 import subprocess
 import sys
 import time
-from datetime import date
+from datetime import date, datetime, timezone
 
 import requests
 
 from .config import REPORTS_DIR, Settings, load_profile, load_settings
 from .deep import gather, render_rundown, resolve_target, rundown
 from .matcher import combine, score_item
-from .report import Scored, entry, notify, notify_deferred, notify_failure, render_markdown, scored_from_row, write_report
+from .report import (Scored, entry, notify, notify_breakouts, notify_deferred, notify_failure, render_markdown,
+                     scored_from_row, write_report)
 from .resident import apply_resident
+from .breakout import detect as detect_breakout
 from .sources import github_search, github_trending, hackernews
 from .sources.base import Item
-from .store import (connect, count_unscored, fetch_rows, filter_new, get_row, mark_notified,
+from .store import (connect, count_unscored, fetch_rows, filter_new, flag_breakout, get_row, mark_notified,
                     record_scored, record_unscored, row_to_item, set_rundown, set_scores,
                     set_status, touch_seen)
 
@@ -80,20 +82,28 @@ def _ollama_up(host: str) -> bool:
 
 # ── collection ────────────────────────────────────────────────────────────
 
-def collect(settings: Settings, profile, only: set[str] | None = None) -> list[Item]:
+def collect(settings: Settings, profile, only: set[str] | None = None, watch: bool = False) -> list[Item]:
     """Pull every enabled source and merge on fingerprint. Front-page HN wins
     over a keyword hit for the same story; trending wins over search for the
-    same repo (its stars-today is the better velocity signal)."""
+    same repo (its stars-today is the better velocity signal). `watch` is the
+    intraday profile: only the sources that can show a breakout, cheaply."""
     s = settings.sources
     items: list[Item] = []
     on = lambda name: only is None or name in only  # noqa: E731
     if s.github_trending and on("github"):
-        items += github_trending.fetch(s.github_trending_languages, s.github_trending_since)
+        langs = [""] if watch else s.github_trending_languages
+        items += github_trending.fetch(langs, s.github_trending_since)
     if s.github_search and on("github"):
-        items += github_search.fetch(s.github_search_days, s.github_search_min_stars, s.github_search_max)
+        items += github_search.fetch(s.github_recent_days, s.github_search_min_stars, s.github_search_max)
+        if not watch:
+            items += github_search.fetch(s.github_search_days, s.github_search_min_stars, s.github_search_max)
     if s.hn_front and on("hn"):
         items += hackernews.front_page(s.hn_front_max)
-    if s.hn_search and on("hn"):
+    if s.hn_top24 and on("hn"):
+        items += hackernews.window(24, s.hn_top24_min_points, 100, "hn-top24")
+    if s.hn_rising and on("hn"):
+        items += hackernews.window(s.hn_rising_hours, s.hn_rising_min_points, 100, "hn-rising")
+    if s.hn_search and on("hn") and not watch:
         queries = s.hn_queries or profile.topics
         items += hackernews.search(queries, s.hn_search_hours, s.hn_search_min_points, s.hn_search_max_per_query)
     merged: dict[str, Item] = {}
@@ -108,6 +118,56 @@ def collect(settings: Settings, profile, only: set[str] | None = None) -> list[I
             if not cur.summary and it.summary:
                 cur.summary = it.summary
     return list(merged.values())
+
+
+# ── breakouts ─────────────────────────────────────────────────────────────
+
+def flag_breakouts(con, items: list[Item], settings: Settings) -> list[str]:
+    """Detect breakouts among `items` (numbers only), and flag the ones whose
+    STORED relevance clears the floor. Returns fingerprints flagged for the
+    first time, i.e. the ones to notify about."""
+    cfg = settings.breakout
+    fresh: list[str] = []
+    for it in items:
+        reason = detect_breakout(it, cfg)
+        if not reason:
+            continue
+        r = get_row(con, it.fingerprint)
+        if r is None or r["relevance"] is None:
+            continue  # not scored yet; the next pass that scores it will flag it
+        if int(r["relevance"]) < cfg.min_relevance:
+            log.info("breakout below relevance floor: %s (%s, rel %s)", it.title, reason, r["relevance"])
+            continue
+        if flag_breakout(con, it.fingerprint, reason):
+            log.info("BREAKOUT: %s (%s, rel %s)", it.title, reason, r["relevance"])
+            fresh.append(it.fingerprint)
+    return fresh
+
+
+def recent_breakouts(con, hours: int = 24) -> list[Scored]:
+    rows = fetch_rows(con, "breakout = 1 AND julianday('now', 'localtime') - julianday(breakout_at) <= ?",
+                      (hours / 24,), order="score DESC")
+    return [scored_from_row(r) for r in rows]
+
+
+def dive_breakouts(settings: Settings, profile, con, fps: list[str], cap: int) -> int:
+    """Rundowns for fresh breakouts that lack one, best first, up to `cap`."""
+    n = 0
+    for fp in fps:
+        if n >= cap:
+            break
+        r = get_row(con, fp)
+        if r is None or r["rundown"]:
+            continue
+        it = row_to_item(r)
+        log.info("breakout rundown: %s", it.title)
+        try:
+            ctx = gather(it, settings)
+            set_rundown(con, fp, rundown(settings.ollama, profile, it, ctx))
+            n += 1
+        except Exception as e:
+            log.warning("breakout rundown failed for %s: %s", fp, e)
+    return n
 
 
 # ── deep pass ─────────────────────────────────────────────────────────────
@@ -199,6 +259,14 @@ def cmd_run(args: argparse.Namespace) -> int:
             dived = deep_pass(settings, profile, con, scored)
         mark_notified(con, [s.item.fingerprint for s in scored])
 
+        # Breakouts: every item this run touched, new or already stored, is
+        # re-checked with today's numbers (a story scored at 40 pts yesterday
+        # can be at 1500 today).
+        fresh_breakouts = flag_breakouts(con, items, settings) if not defer else []
+        if fresh_breakouts and not args.no_deep and not defer:
+            dived += dive_breakouts(settings, profile, con, fresh_breakouts, settings.breakout.watch_deep_max)
+        breakouts = recent_breakouts(con)
+
     today_report = REPORTS_DIR / f"{date.today().isoformat()}.md"
     if not new_items and today_report.exists():
         # A second run today with nothing new must not overwrite the morning's report.
@@ -206,7 +274,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         log.info("nothing new; keeping existing report %s", report_path)
     else:
         report_path = write_report(scored, settings, deferred=len(new_items) if defer else 0,
-                                   backlog=backlog if defer else 0)
+                                   backlog=backlog if defer else 0, breakouts=breakouts)
         log.info("report written: %s", report_path)
 
     if defer:
@@ -217,7 +285,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         return 0
 
     if not args.no_notify:
-        notify(scored, settings, report_path)
+        notify(scored, settings, report_path, breakouts=[b for b in breakouts if b.item.fingerprint in fresh_breakouts])
     above = sum(1 for s in scored if s.match.score >= settings.min_score)
     print(f"\nDone. {above} items above cutoff, {dived} rundowns. Report: {report_path}")
     print(f"Dashboard: {WEB_URL}")
@@ -231,6 +299,104 @@ def cmd_run(args: argparse.Namespace) -> int:
         if not args.no_notify:
             notify_failure(failed, attempted)
         return 1
+    return 0
+
+
+def _unit_active(unit: str) -> bool:
+    try:
+        out = subprocess.run(["systemctl", "--user", "is-active", unit], capture_output=True, text=True, timeout=5)
+        return out.stdout.strip() in ("active", "activating")
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _foreign_model_resident(settings: Settings) -> str | None:
+    """Name of a loaded model outside our families (e.g. an RP chat on qwen),
+    or None. The watch must not evict someone's interactive session."""
+    try:
+        models = requests.get(f"{settings.ollama.host}/api/ps", timeout=5).json().get("models") or []
+    except (requests.RequestException, ValueError):
+        return None
+    fams = {f.lower() for f in settings.ollama.resident_families}
+    ours = [m for m in models if m.get("name", "").split(":", 1)[0].lower() in fams]
+    others = [m["name"] for m in models if m not in ours and "embed" not in m.get("name", "").lower()]
+    return others[0] if others and not ours else None
+
+
+def cmd_watch(args: argparse.Namespace) -> int:
+    """Intraday breakout watch. Cheap: fetch only the sources that can show a
+    breakout (~6 requests), detect numerically, and spend LLM calls only on
+    NEW breakout candidates. Everything else is left for the morning run, so
+    the daily report and its dedup are unchanged. No report file is written."""
+    settings = load_settings()
+    profile = load_profile()
+    for unit in ("job-scan.service", "news-scan.service"):
+        if _unit_active(unit) and not args.force:
+            log.info("%s is running; skipping this watch", unit)
+            return 0
+    t0 = time.monotonic()
+    items = collect(settings, profile, watch=True)
+    cands = [it for it in items if detect_breakout(it, settings.breakout)]
+    log.info("watch: %d items fetched in %.1fs, %d breakout candidates", len(items), time.monotonic() - t0, len(cands))
+    if not cands:
+        return 0
+    with connect() as con:
+        new_fps = filter_new(con, [it.fingerprint for it in cands])
+        known = [it for it in cands if it.fingerprint not in new_fps]
+        touch_seen(con, known)
+        unscored = [it for it in cands if it.fingerprint in new_fps]
+        # One LLM verdict for the whole watch: never evict someone else's
+        # loaded model, never block on a missing server.
+        foreign = _foreign_model_resident(settings)
+        llm_ok = not args.no_llm and not foreign and _ollama_up(settings.ollama.host)
+        if llm_ok:
+            apply_resident(settings.ollama)
+        elif unscored:
+            why = f"{foreign} is loaded (someone else's session)" if foreign else "LLM unavailable"
+            log.info("watch: %s; %d new candidates wait for the next watch", why, len(unscored))
+            unscored = []
+        for it in unscored:
+            try:
+                m = score_item(settings.ollama, profile, it, settings.scoring)
+            except Exception as e:
+                log.warning("watch scoring failed for %s: %s", it.fingerprint, e)
+                continue
+            record_scored(con, it, m)
+        fresh = flag_breakouts(con, cands, settings)
+        if fresh and llm_ok and not args.no_deep:
+            dive_breakouts(settings, profile, con, fresh, settings.breakout.watch_deep_max)
+        new = [scored_from_row(get_row(con, fp)) for fp in fresh]
+    if new and not args.no_notify:
+        notify_breakouts(new, WEB_URL)
+    for b in new:
+        print(f"BREAKOUT {b.match.score:3d}  {b.item.title}  ({b.breakout_reason})  → {b.match.project}")
+    if not new:
+        log.info("watch: no new breakouts above the relevance floor")
+    return 0
+
+
+def cmd_breakouts(args: argparse.Namespace) -> int:
+    """List breakouts; --backfill N re-checks stored items first-seen in the
+    last N days against the breakout rules (using their stored numbers)."""
+    settings = load_settings()
+    with connect() as con:
+        if args.backfill:
+            rows = fetch_rows(con, "julianday('now','localtime') - julianday(first_seen) <= ? AND relevance IS NOT NULL",
+                              (args.backfill,), order="first_seen")
+            n = 0
+            for r in rows:
+                it = row_to_item(r)
+                # Judge each item at the moment it was first seen, not now.
+                seen = datetime.fromisoformat(r["first_seen"]).astimezone(timezone.utc)
+                reason = detect_breakout(it, settings.breakout, now=seen)
+                if reason and int(r["relevance"]) >= settings.breakout.min_relevance:
+                    n += flag_breakout(con, it.fingerprint, reason + " (backfill)", at=r["first_seen"])
+            print(f"backfill: flagged {n} of {len(rows)} stored items from the last {args.backfill} days")
+        rows = fetch_rows(con, "breakout = 1", order="breakout_at DESC", limit=args.limit)
+        for r in rows:
+            s = scored_from_row(r)
+            print(f"{str(r['breakout_at'])[:16]}  {s.match.score:3d}  rel {s.match.relevance:3d}  {s.item.title[:70]}")
+            print(f"{'':18}{r['breakout_reason']}  → {s.match.project}")
     return 0
 
 
@@ -478,6 +644,18 @@ def main(argv: list[str] | None = None) -> int:
     mk.add_argument("fingerprint")
     mk.add_argument("status", choices=["new", "read", "starred", "dismissed"])
     mk.set_defaults(func=cmd_mark)
+
+    wt = sub.add_parser("watch", help="intraday breakout watch (cheap; notifies on new breakouts)")
+    wt.add_argument("--no-llm", action="store_true")
+    wt.add_argument("--no-deep", action="store_true")
+    wt.add_argument("--no-notify", action="store_true")
+    wt.add_argument("--force", action="store_true", help="run even while a scan is running")
+    wt.set_defaults(func=cmd_watch)
+
+    bo = sub.add_parser("breakouts", help="list breakouts (--backfill N to re-check the last N days)")
+    bo.add_argument("--backfill", type=int, default=0)
+    bo.add_argument("--limit", type=int, default=30)
+    bo.set_defaults(func=cmd_breakouts)
 
     ds = sub.add_parser("discuss", help="open a conversation about an item (fingerprint or title substring)")
     ds.add_argument("item")

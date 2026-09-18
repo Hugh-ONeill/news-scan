@@ -251,3 +251,12 @@ main { padding: 20px 24px 60px; }
 .btn.launched { border-color: var(--good); color: var(--good); }
 
 .muted { color: var(--muted); }
+
+/* ---- breakouts -------------------------------------------------------------- */
+:root { --breakout: #ff9e64; }
+.stats .pill.breakout { color: var(--breakout); border-color: var(--breakout); cursor: pointer; }
+.item.breakout .item-head { box-shadow: inset 3px 0 0 var(--breakout); }
+.item.breakout.selected .item-head { box-shadow: inset 3px 0 0 var(--accent), inset 6px 0 0 var(--breakout); }
+.item-title .breakout-glyph { color: var(--breakout); margin-right: 6px; }
+.item-meta .tag.breakout { color: var(--breakout); border-color: var(--breakout); }
+.detail .breakout-line { margin: 0 0 8px; color: var(--breakout); font-weight: 600; }

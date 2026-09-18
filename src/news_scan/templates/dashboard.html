@@ -61,6 +61,9 @@
     Search
     <input type="search" id="q" placeholder="title, summary, rationale, rundown…">
   </label>
+  <label title="Only items flagged as breaking out (big and near your interests)">
+    <input type="checkbox" id="breakouts-only"> ▲ breakouts only
+  </label>
   <label title="Expanding a New item marks it Read">
     <input type="checkbox" id="auto-read" checked> auto-read
   </label>
@@ -89,6 +92,7 @@
       <span class="status-tag"></span>
     </button>
     <div class="detail" hidden>
+      <p class="breakout-line" hidden></p>
       <p class="rationale"></p>
       <ul class="why"></ul>
       <p class="subscores muted"></p>

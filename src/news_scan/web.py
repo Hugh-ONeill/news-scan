@@ -98,11 +98,15 @@ def create_app() -> Flask:
 
         where = [f"COALESCE(status, 'new') IN ({','.join('?' * len(statuses))})"]
         params: list = list(statuses)
+        # Breakouts bypass the score cutoff: that cutoff is exactly what buried
+        # the JEV launch post (1880 HN points, fit score 55).
         if include_unscored:
-            where.append("(score IS NULL OR score >= ?)")
+            where.append("(score IS NULL OR score >= ? OR COALESCE(breakout, 0) = 1)")
         else:
-            where.append("score >= ?")
+            where.append("(score >= ? OR COALESCE(breakout, 0) = 1)")
         params.append(min_score)
+        if request.args.get("breakouts_only") == "1":
+            where.append("COALESCE(breakout, 0) = 1")
         if days:
             where.append("julianday('now') - julianday(first_seen) <= ?")
             params.append(days)
@@ -113,7 +117,7 @@ def create_app() -> Flask:
             where.append("kind = ?")
             params.append(kind)
         sql = (f"SELECT * FROM items WHERE {' AND '.join(where)} "
-               "ORDER BY score IS NULL, score DESC, first_seen DESC")
+               "ORDER BY COALESCE(breakout, 0) DESC, score IS NULL, score DESC, first_seen DESC")
         with _connect() as con:
             rows = con.execute(sql, params).fetchall()
         out = [_row_to_dict(r) for r in rows]
@@ -204,9 +208,12 @@ def create_app() -> Flask:
             unscored = con.execute("SELECT COUNT(*) FROM items WHERE score IS NULL").fetchone()[0]
             today_n = con.execute("SELECT COUNT(*) FROM items WHERE substr(first_seen,1,10) = ?",
                                   (today,)).fetchone()[0]
+            breakouts_7d = con.execute(
+                "SELECT COUNT(*) FROM items WHERE breakout = 1 "
+                "AND julianday('now','localtime') - julianday(breakout_at) <= 7").fetchone()[0]
             total = sum(by_status.values())
         return jsonify({"total": total, "by_status": by_status, "projects": projects,
-                        "unscored": unscored, "today": today_n})
+                        "unscored": unscored, "today": today_n, "breakouts_7d": breakouts_7d})
 
     return app
 

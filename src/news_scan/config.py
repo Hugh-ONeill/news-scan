@@ -58,6 +58,39 @@ class SourcesConfig:
     hn_search_min_points: int = 2
     hn_search_max_per_query: int = 10
     hn_queries: list[str] = field(default_factory=list)
+    # Top stories of the last 24 h: catches overnight peaks the 07:00 front
+    # page no longer shows.
+    hn_top24: bool = True
+    hn_top24_min_points: int = 150
+    # Young stories gaining fast: the launch in its first hours.
+    hn_rising: bool = True
+    hn_rising_hours: int = 8
+    hn_rising_min_points: int = 40
+    # A second, narrower repo search: the 7-day search above sorts by stars,
+    # so week-old giants crowd out a repo that is hours old and climbing.
+    github_recent_days: int = 3
+
+
+@dataclass
+class BreakoutConfig:
+    """Numeric 'this is blowing up' signal, independent of fit scoring.
+
+    Calibrated 2026-09-18 on a week of HN (43 stories/day reach 100 pts, 5.9
+    reach 500, the JEV launch finished at 1880 = top 0.7%) and 11 days of new
+    GitHub repos (0.7/day gain 50+ stars/h; browser-use/jev-ultrafast did 271/h).
+    A breakout still has to clear min_relevance, so the lane surfaces big
+    things near your interests, not everything big."""
+    hn_points: int = 500
+    hn_velocity: float = 60.0        # points per hour of age...
+    hn_velocity_min_points: int = 80  # ...once it has at least this many...
+    hn_velocity_max_age_h: float = 8.0  # ...while it is this young
+    gh_new_stars_per_hour: float = 40.0
+    gh_new_min_stars: int = 300
+    gh_new_max_age_h: float = 72.0
+    gh_trending_stars_today: int = 1500
+    min_relevance: int = 50
+    # Intraday watch: rundowns for fresh breakouts, capped per watch run.
+    watch_deep_max: int = 2
 
 
 @dataclass
@@ -76,6 +109,7 @@ class Settings:
     scoring: ScoringConfig
     sources: SourcesConfig
     discuss: DiscussConfig = field(default_factory=DiscussConfig)
+    breakout: BreakoutConfig = field(default_factory=BreakoutConfig)
     min_score: int = 60
     top_n: int = 10
     notify_urgency: str = "normal"
@@ -130,6 +164,11 @@ def _raw(name: str) -> dict:
     return yaml.safe_load(path.read_text()) or {}
 
 
+def _load_breakout(b: dict) -> BreakoutConfig:
+    d = BreakoutConfig()
+    return BreakoutConfig(**{k: type(getattr(d, k))(b.get(k, getattr(d, k))) for k in d.__dataclass_fields__})
+
+
 def load_settings() -> Settings:
     raw = _raw("settings.yaml")
     o = raw.get("ollama") or {}
@@ -168,7 +207,14 @@ def load_settings() -> Settings:
             hn_search_min_points=int(src.get("hn_search_min_points", srcd.hn_search_min_points)),
             hn_search_max_per_query=int(src.get("hn_search_max_per_query", srcd.hn_search_max_per_query)),
             hn_queries=[str(x) for x in (src.get("hn_queries") or [])],
+            hn_top24=bool(src.get("hn_top24", srcd.hn_top24)),
+            hn_top24_min_points=int(src.get("hn_top24_min_points", srcd.hn_top24_min_points)),
+            hn_rising=bool(src.get("hn_rising", srcd.hn_rising)),
+            hn_rising_hours=int(src.get("hn_rising_hours", srcd.hn_rising_hours)),
+            hn_rising_min_points=int(src.get("hn_rising_min_points", srcd.hn_rising_min_points)),
+            github_recent_days=int(src.get("github_recent_days", srcd.github_recent_days)),
         ),
+        breakout=_load_breakout(raw.get("breakout") or {}),
         discuss=DiscussConfig(
             claude_model=str(dc.get("claude_model", dd.claude_model)),
             claude_cwd=str(dc.get("claude_cwd") or dd.claude_cwd),  # bare ~ parses as null in YAML

@@ -20,6 +20,7 @@ class Scored:
     match: Match
     rundown: dict | None = None
     unscored: bool = False
+    breakout_reason: str = ""
 
 
 def _rank(s: Scored) -> tuple:
@@ -30,6 +31,7 @@ def _source_tag(it: Item) -> str:
     return {
         "github-trending": "GH trending", "github-search": "GH new",
         "hn-front": "HN front", "hn-search": "HN search", "dive": "dive",
+        "hn-top24": "HN top 24h", "hn-rising": "HN rising",
     }.get(it.source, it.source)
 
 
@@ -37,6 +39,8 @@ def entry(s: Scored, compact: bool = False) -> list[str]:
     it, m = s.item, s.match
     head = f"### [{it.title}]({it.url}) — **{'unscored' if s.unscored else m.score}**"
     meta_bits = [_source_tag(it), it.badge()]
+    if s.breakout_reason:
+        meta_bits.insert(0, f"▲ {s.breakout_reason}")
     if m.project and m.project != "general":
         meta_bits.append(f"→ {m.project}")
     if it.hn_url and it.kind == "hn":
@@ -58,8 +62,23 @@ def entry(s: Scored, compact: bool = False) -> list[str]:
     return body
 
 
-def render_markdown(scored: list[Scored], settings: Settings, deferred: int = 0, backlog: int = 0) -> str:
+def _breakout_lines(breakouts: list[Scored] | None) -> list[str]:
+    """Breakouts lead the report: big and near your interests, whatever their
+    fit score says. Full entries, rundown included when one exists."""
+    if not breakouts:
+        return []
+    lines = [f"## ▲ Breakouts ({len(breakouts)})", "",
+             "_Blowing up right now and near your interests. Shown whatever the fit score._", ""]
+    for b in breakouts:
+        lines += entry(b)
+    return lines
+
+
+def render_markdown(scored: list[Scored], settings: Settings, deferred: int = 0, backlog: int = 0,
+                    breakouts: list[Scored] | None = None) -> str:
     today = date.today().isoformat()
+    bo_lines = _breakout_lines(breakouts)
+    bo_fps = {b.item.fingerprint for b in breakouts or []}
     if deferred or backlog:
         return "\n".join([
             f"# news-scan {today}", "",
@@ -68,7 +87,9 @@ def render_markdown(scored: list[Scored], settings: Settings, deferred: int = 0,
             f"once Ollama is back.", "",
         ]) + "\n"
     if not scored:
-        return f"# news-scan {today}\n\nNothing new today.\n"
+        return "\n".join([f"# news-scan {today}", "", *bo_lines, "Nothing else new today.", ""]) + "\n"
+    # A breakout is listed once, in its own section.
+    scored = [s for s in scored if s.item.fingerprint not in bo_fps]
 
     above = sorted((s for s in scored if s.match.score >= settings.min_score), key=_rank)
     top = above[: settings.top_n]
@@ -82,6 +103,7 @@ def render_markdown(scored: list[Scored], settings: Settings, deferred: int = 0,
         f"| **{dived}** with a full rundown."
     )
     lines.append("")
+    lines += bo_lines
     if top:
         lines += [f"## Top {len(top)}", ""]
         for s in top:
@@ -98,10 +120,11 @@ def render_markdown(scored: list[Scored], settings: Settings, deferred: int = 0,
     return "\n".join(lines) + "\n"
 
 
-def write_report(scored: list[Scored], settings: Settings, deferred: int = 0, backlog: int = 0) -> str:
+def write_report(scored: list[Scored], settings: Settings, deferred: int = 0, backlog: int = 0,
+                 breakouts: list[Scored] | None = None) -> str:
     REPORTS_DIR.mkdir(parents=True, exist_ok=True)
     path = REPORTS_DIR / f"{date.today().isoformat()}.md"
-    path.write_text(render_markdown(scored, settings, deferred=deferred, backlog=backlog))
+    path.write_text(render_markdown(scored, settings, deferred=deferred, backlog=backlog, breakouts=breakouts))
     return str(path)
 
 
@@ -121,7 +144,23 @@ def notify_failure(failed: int, attempted: int) -> None:
                   f"{failed}/{attempted} items failed to score — is Ollama up and the model loaded?"])
 
 
-def notify(scored: list[Scored], settings: Settings, report_path: str) -> None:
+def notify_breakouts(breakouts: list[Scored], dashboard_url: str) -> None:
+    """Intraday alert. Critical-free on purpose: it is news, not an outage."""
+    if not breakouts:
+        return
+    lines = []
+    for b in breakouts[:4]:
+        tag = f" → {b.match.project}" if b.match.project != "general" else ""
+        lines.append(f"<b>{b.item.title}</b>{tag}\n{b.breakout_reason}")
+    lines.append(f"\n{dashboard_url}#{breakouts[0].item.fingerprint}")
+    head = f"news-scan: ▲ {len(breakouts)} breakout" + ("s" if len(breakouts) > 1 else "")
+    _notify_send(["-u", "normal", head, "\n".join(lines)])
+
+
+def notify(scored: list[Scored], settings: Settings, report_path: str,
+           breakouts: list[Scored] | None = None) -> None:
+    if breakouts:
+        notify_breakouts(breakouts, "http://127.0.0.1:8766/")
     above = [s for s in scored if s.match.score >= settings.min_score]
     if not above:
         _notify_send(["-u", "low", "news-scan", "Nothing new today."])
@@ -147,4 +186,6 @@ def scored_from_row(r: sqlite3.Row) -> Scored:
     m = Match(score=int(r["score"] or 0), relevance=int(r["relevance"] or 0),
               novelty=int(r["novelty"] or 0), actionability=int(r["actionability"] or 0),
               project=r["project"] or "general", rationale=r["rationale"] or "", why=why)
-    return Scored(item=row_to_item(r), match=m, rundown=rd, unscored=r["score"] is None)
+    keys = r.keys()
+    reason = (r["breakout_reason"] or "") if "breakout" in keys and r["breakout"] else ""
+    return Scored(item=row_to_item(r), match=m, rundown=rd, unscored=r["score"] is None, breakout_reason=reason)

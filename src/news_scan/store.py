@@ -41,7 +41,12 @@ CREATE INDEX IF NOT EXISTS idx_items_first_seen ON items(first_seen);
 """
 
 # Columns added after the first schema. Applied to old DBs on connect().
-MIGRATIONS: list[tuple[str, str]] = []
+MIGRATIONS: list[tuple[str, str]] = [
+    # Breakout lane (2026-09-18): numeric "blowing up" signal, see breakout.py.
+    ("breakout",        "ALTER TABLE items ADD COLUMN breakout INTEGER DEFAULT 0"),
+    ("breakout_reason", "ALTER TABLE items ADD COLUMN breakout_reason TEXT"),
+    ("breakout_at",     "ALTER TABLE items ADD COLUMN breakout_at TEXT"),
+]
 
 # Idempotent data fixes, run on EVERY connect (never tied to column creation).
 BACKFILLS: list[str] = []
@@ -141,6 +146,19 @@ def record_scored(con: sqlite3.Connection, it: Item, m) -> None:
          json.dumps(it.meta), it.posted_at, m.score, m.relevance, m.novelty, m.actionability,
          m.project, m.rationale, json.dumps(m.why), now, now),
     )
+
+
+def flag_breakout(con: sqlite3.Connection, fingerprint: str, reason: str, at: str | None = None) -> bool:
+    """Mark an item as a breakout. Returns True only the first time, so callers
+    notify once per item even though every run re-detects it."""
+    cur = con.execute(
+        "UPDATE items SET breakout = 1, breakout_reason = ?, breakout_at = ? "
+        "WHERE fingerprint = ? AND COALESCE(breakout, 0) = 0",
+        (reason, at or _now(), fingerprint),
+    )
+    if cur.rowcount == 0:  # already flagged: keep the reason current, not the time
+        con.execute("UPDATE items SET breakout_reason = ? WHERE fingerprint = ?", (reason, fingerprint))
+    return cur.rowcount > 0
 
 
 def set_rundown(con: sqlite3.Connection, fingerprint: str, rundown: dict) -> None:

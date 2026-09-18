@@ -10,6 +10,7 @@ const kindEl = $("#kind");
 const groupByEl = $("#group-by");
 const qEl = $("#q");
 const autoReadEl = $("#auto-read");
+const breakoutsOnlyEl = $("#breakouts-only");
 const statusChecks = $$(".status-filter input[type=checkbox]");
 
 // ---- persistence of the control state -------------------------------------
@@ -18,7 +19,7 @@ function savePrefs() {
   try {
     localStorage.setItem(PREF_KEY, JSON.stringify({
       minScore: minScoreEl.value, days: daysEl.value, kind: kindEl.value,
-      groupBy: groupByEl.value, autoRead: autoReadEl.checked,
+      groupBy: groupByEl.value, autoRead: autoReadEl.checked, breakoutsOnly: breakoutsOnlyEl.checked,
       statuses: statusChecks.filter(c => c.checked).map(c => c.value),
     }));
   } catch {}
@@ -32,6 +33,7 @@ function loadPrefs() {
     if (p.kind !== undefined) kindEl.value = p.kind;
     if (p.groupBy) groupByEl.value = p.groupBy;
     if (p.autoRead !== undefined) autoReadEl.checked = p.autoRead;
+    if (p.breakoutsOnly !== undefined) breakoutsOnlyEl.checked = p.breakoutsOnly;
     if (Array.isArray(p.statuses)) statusChecks.forEach(c => { c.checked = p.statuses.includes(c.value); });
   } catch {}
 }
@@ -84,7 +86,8 @@ function badge(it) {
   return parts.join(" · ");
 }
 function sourceTag(src) {
-  return { "github-trending": "trending", "github-search": "new repo", "hn-front": "HN front", "hn-search": "HN search", "dive": "dive" }[src] || src;
+  return { "github-trending": "trending", "github-search": "new repo", "hn-front": "HN front", "hn-search": "HN search",
+           "hn-top24": "HN top 24h", "hn-rising": "HN rising", "dive": "dive" }[src] || src;
 }
 function dayLabel(iso) {
   const d = (iso || "").slice(0, 10);
@@ -114,6 +117,7 @@ function renderItem(it) {
   node.dataset.fp = it.fingerprint;
   node.classList.toggle("expanded", openFps.has(it.fingerprint));
   node.classList.toggle("dismissed", it.status === "dismissed");
+  node.classList.toggle("breakout", !!it.breakout);
 
   const score = $(".score", node);
   score.textContent = it.score ?? "–";
@@ -121,6 +125,7 @@ function renderItem(it) {
 
   const title = $(".item-title", node);
   title.innerHTML =
+    (it.breakout ? '<span class="breakout-glyph" title="breakout">▲</span>' : "") +
     (it.status === "starred" ? '<span class="star-glyph">★</span>' : "") +
     escape(it.title) +
     (it.rundown ? '<span class="dive-glyph" title="has a rundown">●</span>' : "");
@@ -135,6 +140,8 @@ function renderItem(it) {
 
   const detail = $(".detail", node);
   detail.hidden = !openFps.has(it.fingerprint);
+  const bl = $(".breakout-line", node);
+  if (it.breakout && it.breakout_reason) { bl.textContent = `▲ Breakout: ${it.breakout_reason}`; bl.hidden = false; }
   $(".rationale", node).textContent = it.rationale || "";
   $(".why", node).innerHTML = (it.why || []).map(w => `<li>${inline(w)}</li>`).join("");
   $(".subscores", node).textContent = it.score === null || it.score === undefined
@@ -199,7 +206,8 @@ function render() {
   for (const [name, its] of groupItems(items)) {
     const top = its[0]?.score ?? "–";
     const starred = its.filter(i => i.status === "starred").length;
-    const meta = `${its.length} item${its.length === 1 ? "" : "s"} · top ${top}` + (starred ? ` · ${starred} ★` : "");
+    const bo = its.filter(i => i.breakout).length;
+    const meta = `${its.length} item${its.length === 1 ? "" : "s"} · top ${top}` + (bo ? ` · ${bo} ▲` : "") + (starred ? ` · ${starred} ★` : "");
     groupsEl.appendChild(renderGroup(name, its, meta));
   }
   applySelection();
@@ -295,6 +303,7 @@ function query() {
   if (kindEl.value) p.set("kind", kindEl.value);
   statusChecks.filter(c => c.checked).forEach(c => p.append("status", c.value));
   if (qEl.value.trim()) p.set("q", qEl.value.trim());
+  if (breakoutsOnlyEl.checked) p.set("breakouts_only", "1");
   return p.toString();
 }
 
@@ -313,8 +322,10 @@ function renderStats(s) {
     `<span class="pill">${bs.new || 0} new</span>`,
     `<span class="pill star">${bs.starred || 0} starred</span>`,
   ];
+  if (s.breakouts_7d) pills.push(`<span class="pill breakout" id="breakout-pill" title="show only breakouts">▲ ${s.breakouts_7d} breakouts (7d)</span>`);
   if (s.unscored) pills.push(`<span class="pill warn">⏳ ${s.unscored} unscored</span>`);
   statsEl.innerHTML = pills.join("");
+  $("#breakout-pill")?.addEventListener("click", () => { breakoutsOnlyEl.checked = !breakoutsOnlyEl.checked; load(); });
   const cur = projectEl.value;
   projectEl.innerHTML = '<option value="">all</option>' +
     (s.projects || []).map(p => `<option value="${escape(p)}">${escape(p)}</option>`).join("");
@@ -368,7 +379,7 @@ document.addEventListener("keydown", e => {
 
 // ---- wiring ----------------------------------------------------------------------
 loadPrefs();
-[minScoreEl, daysEl, projectEl, kindEl, groupByEl, ...statusChecks].forEach(el => el.addEventListener("change", load));
+[minScoreEl, daysEl, projectEl, kindEl, groupByEl, breakoutsOnlyEl, ...statusChecks].forEach(el => el.addEventListener("change", load));
 autoReadEl.addEventListener("change", savePrefs);
 qEl.addEventListener("input", debounce(load, 200));
 

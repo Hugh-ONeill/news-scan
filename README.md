@@ -38,6 +38,35 @@ back to new, `v` dive, `/` search. Expanding a New item marks it Read
 (toggle "auto-read" off to disable). A run with items above cutoff opens the
 dashboard unless `--no-open`.
 
+## Breakouts
+
+A second lane, independent of fit scoring: things blowing up right now and
+near your interests (relevance >= `breakout.min_relevance`). Numeric rules,
+calibrated on real data: HN >= 500 points, or >= 60 points/hour while under
+8 h old; a GitHub repo under 72 h old gaining >= 40 stars/hour; trending
+>= 1500 stars today. Breakouts lead the daily report, show on the dashboard
+whatever the min-score filter says (▲ badge, `▲ breakouts only` toggle, pill
+in the header), and get a rundown.
+
+Why: the JEV launch post was seen on day one (1880 HN points, top 0.7% of the
+week) but scored 55 on fit, under the cutoff, so it was folded away. The
+backfill over the first 11 days flags 17 breakouts (~1.5/day), 8 of which had
+been buried the same way.
+
+`news-scan-watch.timer` runs `news-scan watch` every two hours from 09:30 to
+23:30: ~2 s of fetching (HN front, top 24 h, rising; GitHub trending and
+new repos), LLM calls only for NEW breakout candidates, a desktop
+notification with a dashboard deep link per breakout. It adopts whatever
+Gemma is resident (no reloads beside the red-recomp chain), skips its LLM
+step if someone else's model is loaded, and stands aside while a daily scan
+runs.
+
+```
+.venv/bin/news-scan watch                 # what the timer runs
+.venv/bin/news-scan breakouts             # list flagged breakouts
+.venv/bin/news-scan breakouts --backfill 7
+```
+
 ## Discuss
 
 Every expanded item has two more buttons (keys `c` and `m`): **Discuss ·
