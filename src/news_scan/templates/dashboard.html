@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>news-scan</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+<header>
+  <h1>news-scan</h1>
+  <div id="stats" class="stats"></div>
+  <div class="kbd-hint muted">
+    <kbd>j</kbd>/<kbd>k</kbd> move · <kbd>enter</kbd> expand · <kbd>o</kbd> open · <kbd>h</kbd> discussion ·
+    <kbd>s</kbd> star · <kbd>r</kbd> read · <kbd>d</kbd> dismiss · <kbd>u</kbd> undo · <kbd>v</kbd> dive · <kbd>c</kbd>/<kbd>m</kbd> discuss · <kbd>/</kbd> search
+  </div>
+</header>
+
+<section class="controls">
+  <label>
+    Min score
+    <input type="number" id="min-score" value="60" min="0" max="100" step="5">
+  </label>
+  <label>
+    Seen
+    <select id="days">
+      <option value="1">today</option>
+      <option value="7" selected>last 7 days</option>
+      <option value="30">last 30 days</option>
+      <option value="0">all time</option>
+    </select>
+  </label>
+  <label>
+    Project
+    <select id="project"><option value="">all</option></select>
+  </label>
+  <label>
+    Kind
+    <select id="kind">
+      <option value="">all</option>
+      <option value="github">GitHub</option>
+      <option value="hn">Hacker News</option>
+    </select>
+  </label>
+  <fieldset class="status-filter">
+    <legend>Show</legend>
+    <label><input type="checkbox" value="new"       checked> New</label>
+    <label><input type="checkbox" value="read"      checked> Read</label>
+    <label><input type="checkbox" value="starred"   checked> Starred</label>
+    <label><input type="checkbox" value="dismissed">         Dismissed</label>
+  </fieldset>
+  <label>
+    Group
+    <select id="group-by">
+      <option value="day" selected>by day</option>
+      <option value="project">by project</option>
+      <option value="none">flat</option>
+    </select>
+  </label>
+  <label class="search-label">
+    Search
+    <input type="search" id="q" placeholder="title, summary, rationale, rundown…">
+  </label>
+  <label title="Expanding a New item marks it Read">
+    <input type="checkbox" id="auto-read" checked> auto-read
+  </label>
+</section>
+
+<main id="groups">
+  <p class="empty">Loading…</p>
+</main>
+
+<template id="group-template">
+  <section class="group">
+    <header class="group-head">
+      <h2 class="group-name"></h2>
+      <span class="group-meta"></span>
+    </header>
+    <div class="group-rows"></div>
+  </section>
+</template>
+
+<template id="item-template">
+  <div class="item">
+    <button class="item-head" type="button">
+      <span class="score"></span>
+      <span class="item-title"></span>
+      <span class="item-meta"></span>
+      <span class="status-tag"></span>
+    </button>
+    <div class="detail" hidden>
+      <p class="rationale"></p>
+      <ul class="why"></ul>
+      <p class="subscores muted"></p>
+      <div class="summary"></div>
+      <div class="rundown" hidden></div>
+      <div class="actions">
+        <a class="btn primary open" target="_blank" rel="noopener">Open →</a>
+        <a class="btn discussion" target="_blank" rel="noopener" hidden>HN discussion</a>
+        <button class="btn star" type="button">★ Star</button>
+        <button class="btn read" type="button">Mark read</button>
+        <button class="btn dismiss" type="button">Dismiss</button>
+        <button class="btn reset" type="button">Reset to new</button>
+        <button class="btn dive" type="button">Dive: write a rundown</button>
+        <span class="spacer"></span>
+        <button class="btn discuss-claude" type="button" title="c">Discuss · Claude</button>
+        <button class="btn discuss-local" type="button" title="m">Discuss · local model</button>
+      </div>
+    </div>
+  </div>
+</template>
+
+<script id="initial-data" type="application/json">{{ initial|safe }}</script>
+<script src="{{ url_for('static', filename='app.js') }}"></script>
+</body>
+</html>

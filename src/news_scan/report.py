@@ -1,0 +1,150 @@
+"""Render the daily markdown report and the notify-send digest."""
+from __future__ import annotations
+
+import json
+import shutil
+import sqlite3
+import subprocess
+from dataclasses import dataclass
+from datetime import date
+
+from .config import REPORTS_DIR, Settings
+from .deep import render_rundown
+from .matcher import Match
+from .sources.base import Item
+
+
+@dataclass
+class Scored:
+    item: Item
+    match: Match
+    rundown: dict | None = None
+    unscored: bool = False
+
+
+def _rank(s: Scored) -> tuple:
+    return (-s.match.score, -s.item.popularity())
+
+
+def _source_tag(it: Item) -> str:
+    return {
+        "github-trending": "GH trending", "github-search": "GH new",
+        "hn-front": "HN front", "hn-search": "HN search", "dive": "dive",
+    }.get(it.source, it.source)
+
+
+def entry(s: Scored, compact: bool = False) -> list[str]:
+    it, m = s.item, s.match
+    head = f"### [{it.title}]({it.url}) — **{'unscored' if s.unscored else m.score}**"
+    meta_bits = [_source_tag(it), it.badge()]
+    if m.project and m.project != "general":
+        meta_bits.append(f"→ {m.project}")
+    if it.hn_url and it.kind == "hn":
+        meta_bits.append(f"[discussion]({it.hn_url})")
+    meta = " · ".join(b for b in meta_bits if b)
+    body = [head, "", f"*{meta}*", ""]
+    if it.summary and it.kind == "github":
+        body += [f"{it.summary}", ""]
+    if m.rationale:
+        body += [f"> {m.rationale}", ""]
+    if compact:
+        return [l for l in body if l != ""] + [""]
+    if m.why:
+        body += [f"- {w}" for w in m.why] + [""]
+    if not s.unscored:
+        body += [f"<sub>relevance {m.relevance} · novelty {m.novelty} · actionability {m.actionability}</sub>", ""]
+    if s.rundown:
+        body += render_rundown(s.rundown) + [""]
+    return body
+
+
+def render_markdown(scored: list[Scored], settings: Settings, deferred: int = 0, backlog: int = 0) -> str:
+    today = date.today().isoformat()
+    if deferred or backlog:
+        return "\n".join([
+            f"# news-scan {today}", "",
+            f"Collected **{deferred}** new items but scoring was deferred (LLM unavailable). "
+            f"**{backlog}** items are stored unscored — run `news-scan rescore --unscored-only` "
+            f"once Ollama is back.", "",
+        ]) + "\n"
+    if not scored:
+        return f"# news-scan {today}\n\nNothing new today.\n"
+
+    above = sorted((s for s in scored if s.match.score >= settings.min_score), key=_rank)
+    top = above[: settings.top_n]
+    rest = above[settings.top_n:]
+    below = sorted((s for s in scored if s.match.score < settings.min_score), key=_rank)
+    dived = sum(1 for s in scored if s.rundown)
+
+    lines = [f"# news-scan {today}", ""]
+    lines.append(
+        f"Triaged **{len(scored)}** new items | **{len(above)}** above cutoff (>= {settings.min_score}) "
+        f"| **{dived}** with a full rundown."
+    )
+    lines.append("")
+    if top:
+        lines += [f"## Top {len(top)}", ""]
+        for s in top:
+            lines += entry(s)
+    if rest:
+        lines += [f"## Also above cutoff ({len(rest)})", ""]
+        for s in rest:
+            lines += entry(s, compact=True)
+    if below:
+        lines += [f"<details><summary>Below cutoff ({len(below)})</summary>", ""]
+        for s in below:
+            lines += entry(s, compact=True)
+        lines += ["</details>", ""]
+    return "\n".join(lines) + "\n"
+
+
+def write_report(scored: list[Scored], settings: Settings, deferred: int = 0, backlog: int = 0) -> str:
+    REPORTS_DIR.mkdir(parents=True, exist_ok=True)
+    path = REPORTS_DIR / f"{date.today().isoformat()}.md"
+    path.write_text(render_markdown(scored, settings, deferred=deferred, backlog=backlog))
+    return str(path)
+
+
+def _notify_send(args: list[str]) -> None:
+    if not shutil.which("notify-send"):
+        return
+    subprocess.run(["notify-send", "-a", "news-scan", *args], check=False)
+
+
+def notify_deferred(collected: int, backlog: int) -> None:
+    _notify_send(["-u", "low", f"news-scan: collected {collected}, scoring deferred",
+                  f"{backlog} items await scoring — `news-scan rescore --unscored-only` once Ollama is back."])
+
+
+def notify_failure(failed: int, attempted: int) -> None:
+    _notify_send(["-u", "critical", "news-scan: scoring is failing",
+                  f"{failed}/{attempted} items failed to score — is Ollama up and the model loaded?"])
+
+
+def notify(scored: list[Scored], settings: Settings, report_path: str) -> None:
+    above = [s for s in scored if s.match.score >= settings.min_score]
+    if not above:
+        _notify_send(["-u", "low", "news-scan", "Nothing new today."])
+        return
+    top = sorted(above, key=_rank)[:3]
+    lines = [f"<b>{len(above)} item(s)</b> — report: {report_path}", ""]
+    for s in top:
+        tag = f" → {s.match.project}" if s.match.project != "general" else ""
+        lines.append(f"<b>{s.match.score}</b> · {s.item.title}{tag}")
+    _notify_send(["-u", settings.notify_urgency, f"news-scan: {len(above)} new item(s)", "\n".join(lines)])
+
+
+def scored_from_row(r: sqlite3.Row) -> Scored:
+    from .store import row_to_item
+    try:
+        why = json.loads(r["why"] or "[]")
+    except json.JSONDecodeError:
+        why = []
+    try:
+        rd = json.loads(r["rundown"]) if r["rundown"] else None
+    except json.JSONDecodeError:
+        rd = None
+    m = Match(score=int(r["score"] or 0), relevance=int(r["relevance"] or 0),
+              novelty=int(r["novelty"] or 0), actionability=int(r["actionability"] or 0),
+              project=r["project"] or "general", rationale=r["rationale"] or "", why=why)
+    return Scored(item=row_to_item(r), match=m, rundown=rd, unscored=r["score"] is None)

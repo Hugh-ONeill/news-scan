@@ -1,0 +1,77 @@
+# news-scan
+
+Daily scan of GitHub trending, newly-starred GitHub repos, and Hacker News,
+scored against a personal interests profile by a local Ollama model. Sibling
+of `job-scan`, and runs right after it so the same Gemma is already warm.
+
+```
+config/profile.yaml   what you care about — projects, topics, already-have, avoid
+config/settings.yaml  sources, thresholds, scoring knobs, model
+reports/YYYY-MM-DD.md daily report (top items with rundowns, rest collapsed)
+data/seen.db          every item seen, its sub-scores, rundown, status
+```
+
+## Run
+
+```
+.venv/bin/news-scan run                 # collect → triage → rundowns → report + notify
+.venv/bin/news-scan run --no-llm        # collect only (stored unscored)
+.venv/bin/news-scan rescore --unscored-only
+.venv/bin/news-scan rescore             # after editing profile.yaml or the rubric
+.venv/bin/news-scan recompute           # after changing scoring knobs (no LLM)
+.venv/bin/news-scan dive owner/repo     # full rundown of any repo / HN story
+.venv/bin/news-scan dive 49613348 --save
+.venv/bin/news-scan list [--project crystal-battle] [--min-score 75]
+.venv/bin/news-scan show <title substring>
+.venv/bin/news-scan mark <title substring> starred
+```
+
+## Dashboard
+
+`news-scan open` (or http://127.0.0.1:8766/ once `news-scan-web.service` is
+installed). Same shape as job-scan's: filters (min score, seen-window, project,
+kind, status), grouping by day or project, expand for rationale + rundown,
+actions to star / read / dismiss / reset, and **Dive** to write a rundown on
+demand for an item that did not get one. Keyboard: `j`/`k` move, `enter`
+expand, `o` open, `h` HN discussion, `s` star, `r` read, `d` dismiss, `u`
+back to new, `v` dive, `/` search. Expanding a New item marks it Read
+(toggle "auto-read" off to disable). A run with items above cutoff opens the
+dashboard unless `--no-open`.
+
+## Discuss
+
+Every expanded item has two more buttons (keys `c` and `m`): **Discuss ·
+Claude** opens a kitty window running `claude --model opus` in `~`, and
+**Discuss · local model** opens one running a streaming chat REPL on the
+resident Ollama model. Both start from a briefing the scanner writes to
+`reports/discuss/<date>-<slug>.md`: the item, the scan's judgement, the
+rundown, and the slice of your profile it touches. Windows launch through
+`uwsm app` so they outlive the dashboard service. From the CLI:
+
+```
+.venv/bin/news-scan discuss context-mode                 # Claude, new window
+.venv/bin/news-scan discuss context-mode --with local    # local model, new window
+.venv/bin/news-scan discuss context-mode --here          # in this terminal
+.venv/bin/news-scan discuss context-mode --briefing-only # just print the briefing
+```
+
+Model, working directory and terminal are in `settings.yaml` under `discuss:`.
+
+## How scoring works
+
+Triage: the model rates `relevance`, `novelty` (vs. `already_have`) and
+`actionability` (runs locally on Linux/ROCm?) 0-100 and tags a `project`.
+Python combines them: relevance is the base, novelty and actionability are
+multiplicative gates, plus a small log-scaled popularity bonus. Knobs in
+`settings.yaml`.
+
+Deep pass: items at or above `deep_min_score` (max `deep_max_per_run`) get the
+README (GitHub) or article + top comments (HN) and a structured rundown:
+what / maturity / fit / how to use / caveats / verdict.
+
+## Schedule
+
+`systemd/install.sh` installs a user timer at 07:06 ordered after
+`job-scan.service` (`run.sh` also waits while job-scan is mid-run), plus the
+long-running `news-scan-web.service` for the dashboard. Both scan units hold
+a sleep inhibitor for the duration of the run.

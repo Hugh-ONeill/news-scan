@@ -1,0 +1,214 @@
+"""Deep pass: gather the real content behind an item (README, or article +
+top comments) and ask the model for a structured rundown. Runs only for the
+few items that cleared the triage threshold, and on demand via `dive`."""
+from __future__ import annotations
+
+import json
+import logging
+import re
+from datetime import datetime, timezone
+
+from .config import OllamaConfig, Profile, Settings
+from .matcher import _JSON_OBJ, post_with_retry
+from .sources import github_api, hackernews
+from .sources.base import Item, get, html_to_text, trim
+
+log = logging.getLogger(__name__)
+
+_BADGE_LINE = re.compile(r"^\s*(?:\[!\[[^\]]*\]\([^)]*\)\]\([^)]*\)\s*|!\[[^\]]*\]\([^)]*\)\s*)+$", re.M)
+_HTML_BLOCK = re.compile(r"<(p|div|a|picture|details|summary|h[1-6]|table|img|br|sub|sup|b|i|strong|em|kbd|span)\b[^>]*>|</(p|div|a|picture|details|summary|h[1-6]|table|sub|sup|b|i|strong|em|kbd|span)>", re.I)
+_IMG_MD = re.compile(r"!\[[^\]]*\]\([^)]*\)")
+
+
+def clean_readme(md: str) -> str:
+    """Drop the parts of a README that cost tokens and carry nothing: badge
+    rows, image embeds, HTML wrappers. Keeps prose, headings, code blocks."""
+    s = _BADGE_LINE.sub("", md)
+    s = _IMG_MD.sub("", s)
+    s = _HTML_BLOCK.sub("", s)
+    s = re.sub(r"[ \t]+\n", "\n", s)
+    s = re.sub(r"\n{3,}", "\n\n", s)
+    return s.strip()
+
+
+def _age(iso: str) -> str:
+    try:
+        dt = datetime.fromisoformat(iso.replace("Z", "+00:00"))
+    except (ValueError, AttributeError):
+        return "?"
+    days = (datetime.now(timezone.utc) - dt).days
+    return f"{days} days ago" if days < 60 else f"{days // 30} months ago"
+
+
+def gather(it: Item, settings: Settings) -> str:
+    """Text context for the rundown prompt. Never raises: a missing piece is
+    reported inline so the model knows what it did not see."""
+    parts: list[str] = []
+    if it.kind == "github":
+        full = it.title
+        try:
+            r = github_api.repo(full)
+            it.meta.update({
+                "stars": int(r.get("stargazers_count") or 0),
+                "forks": int(r.get("forks_count") or 0),
+                "open_issues": int(r.get("open_issues_count") or 0),
+                "created_at": r.get("created_at") or "",
+                "pushed_at": r.get("pushed_at") or "",
+                "license": (r.get("license") or {}).get("spdx_id") or "",
+                "language": r.get("language") or it.meta.get("language", ""),
+                "archived": bool(r.get("archived")),
+                "topics": list(r.get("topics") or [])[:10],
+            })
+            if r.get("description"):
+                it.summary = r["description"]
+            m = it.meta
+            act = github_api.activity(full)
+            it.meta.update({k: v for k, v in act.items() if k != "page"})
+            if act.get("days_since_human_commit") is not None:
+                act_str = (f"last NON-BOT commit {act['days_since_human_commit']} days ago, "
+                           f"{act['human_commits_in_page']} of the last {act['page']} commits are human")
+            elif act:
+                act_str = f"none of the last {act['page']} commits are human (bots only)"
+            else:
+                act_str = "commit activity unavailable"
+            parts.append(
+                "REPO FACTS: "
+                f"{m['stars']} stars, {m['forks']} forks, {m['open_issues']} open issues; "
+                f"created {_age(m['created_at'])}, last push {_age(m['pushed_at'])} "
+                f"(pushes can be bots: {act_str}); "
+                f"license {m['license'] or 'none stated'}; language {m['language'] or '?'}; "
+                f"archived={m['archived']}"
+            )
+        except Exception as e:
+            parts.append(f"REPO FACTS: unavailable ({e})")
+        readme = github_api.readme(full)
+        parts.append("README:\n" + (trim(clean_readme(readme), settings.deep_readme_chars) if readme else "(no README)"))
+    else:
+        oid = it.fingerprint.split(":", 1)[1]
+        if it.url and "news.ycombinator.com" not in it.url:
+            try:
+                resp = get(it.url, timeout=20)
+                ctype = resp.headers.get("content-type", "")
+                if "html" in ctype or "text" in ctype:
+                    parts.append("ARTICLE:\n" + trim(html_to_text(resp.text), settings.deep_article_chars))
+                else:
+                    parts.append(f"ARTICLE: not fetched (content-type {ctype})")
+            except Exception as e:
+                parts.append(f"ARTICLE: not fetched ({e})")
+        elif it.summary:
+            parts.append("POST TEXT:\n" + it.summary)
+        comments = hackernews.top_comments(oid, settings.deep_comments)
+        parts.append("TOP HN COMMENTS:\n" + ("\n\n".join(comments) if comments else "(none)"))
+    return "\n\n".join(parts)
+
+
+SYSTEM = """You write short, honest rundowns of a GitHub repository or a Hacker
+News story for ONE specific reader, whose PROFILE you are given. You are also
+given the real content (README, or article plus top comments) and some facts.
+Be concrete and skeptical: name what it actually does, not what the marketing
+says; call out overstated claims, single-maintainer risk, staleness, licences
+that matter, and anything the comments contradict. Say plainly when there is
+no fit. Never invent facts that are not in the material.
+
+Respond with STRICT JSON only, no prose, no markdown fences:
+{
+  "what": "2-3 sentences: what it is and how it works, in plain words",
+  "maturity": "1-2 sentences: activity, age, maintainers, issues, licence — from the FACTS and content",
+  "fit": "2-3 sentences: which of the reader's named projects (if any) it helps, and how, or why it does not",
+  "how_to_use": ["concrete step or command the reader would run first", "..."],
+  "caveats": ["overstated claim, gap, risk, or contradiction from comments", "..."],
+  "verdict": "one line: try it / skim it / skip it, and why"
+}"""
+
+
+USER_TMPL = """PROFILE:
+{profile}
+
+---
+
+ITEM: {title}
+URL: {url}
+Known signals: {badge}
+Summary: {summary}
+
+---
+
+{context}
+"""
+
+
+def rundown(cfg: OllamaConfig, profile: Profile, it: Item, context: str) -> dict:
+    user = USER_TMPL.format(
+        profile=trim(profile.render(), 7000), title=it.title, url=it.url,
+        badge=it.badge() or "(none)", summary=trim(it.summary, 1000) or "(none)",
+        context=context,
+    )
+    payload = {
+        "model": cfg.deep_model,
+        "messages": [{"role": "system", "content": SYSTEM}, {"role": "user", "content": user}],
+        "stream": False,
+        "format": "json",
+        "think": False,
+        "keep_alive": "10m",
+        "options": {"temperature": 0.3, "num_ctx": cfg.deep_num_ctx},
+    }
+    content = post_with_retry(cfg, payload)
+    text = content.strip()
+    if not text.startswith("{"):
+        m = _JSON_OBJ.search(text)
+        text = m.group(0) if m else "{}"
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError as e:
+        log.warning("rundown JSON parse failed for %s: %s", it.fingerprint, e)
+        return {"what": "(unparseable model response)", "verdict": ""}
+    out = {k: str(data.get(k) or "").strip() for k in ("what", "maturity", "fit", "verdict")}
+    for k in ("how_to_use", "caveats"):
+        out[k] = [str(x).strip() for x in (data.get(k) or []) if str(x).strip()][:6]
+    return out
+
+
+def render_rundown(r: dict) -> list[str]:
+    """Markdown lines for a stored rundown dict."""
+    lines: list[str] = []
+    if r.get("what"):
+        lines += [f"**What:** {r['what']}", ""]
+    if r.get("maturity"):
+        lines += [f"**Maturity:** {r['maturity']}", ""]
+    if r.get("fit"):
+        lines += [f"**Fit:** {r['fit']}", ""]
+    if r.get("how_to_use"):
+        lines += ["**How to use:**", ""] + [f"{i}. {s}" for i, s in enumerate(r["how_to_use"], 1)] + [""]
+    if r.get("caveats"):
+        lines += ["**Caveats:**", ""] + [f"- {s}" for s in r["caveats"]] + [""]
+    if r.get("verdict"):
+        lines += [f"**Verdict:** {r['verdict']}", ""]
+    return lines
+
+
+_GH_URL = re.compile(r"github\.com/([\w.-]+/[\w.-]+)")
+_HN_URL = re.compile(r"news\.ycombinator\.com/item\?id=(\d+)")
+
+
+def resolve_target(arg: str) -> Item:
+    """Turn `owner/repo`, a GitHub URL, an HN id, or an HN URL into an Item."""
+    from .sources.github_search import item_from_repo
+    m = _HN_URL.search(arg)
+    if m or arg.isdigit():
+        oid = m.group(1) if m else arg
+        data = hackernews.story(oid)
+        hn_url = f"https://news.ycombinator.com/item?id={oid}"
+        return Item(
+            fingerprint=f"hn:{oid}", kind="hn", source="dive",
+            title=(data.get("title") or "").strip(), url=data.get("url") or hn_url, hn_url=hn_url,
+            summary=trim(html_to_text(data.get("text") or ""), 1200),
+            meta={"points": int(data.get("points") or 0),
+                  "comments": len(data.get("children") or []),
+                  "author": data.get("author") or "", "created_at": data.get("created_at") or ""},
+            posted_at=data.get("created_at") or "",
+        )
+    m = _GH_URL.search(arg)
+    full = m.group(1) if m else arg.strip("/")
+    if full.count("/") != 1:
+        raise ValueError(f"not a repo, GitHub URL, or HN id: {arg!r}")
+    return item_from_repo(github_api.repo(full), source="dive")

@@ -1,0 +1,220 @@
+"""Flask dashboard: browse scored items, star / read / dismiss, dive on demand."""
+from __future__ import annotations
+
+import json
+import logging
+import sqlite3
+from datetime import date
+from pathlib import Path
+
+from flask import Flask, abort, jsonify, render_template, request
+
+from .store import DB_PATH, connect, get_row, set_rundown, set_status as store_set_status, row_to_item
+
+log = logging.getLogger(__name__)
+
+TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+
+STATUSES = {"new", "read", "starred", "dismissed"}
+
+
+def _connect() -> sqlite3.Connection:
+    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+    con = sqlite3.connect(DB_PATH, timeout=5.0)
+    con.row_factory = sqlite3.Row
+    return con
+
+
+_schema_ready = False
+
+
+def _ensure_schema() -> None:
+    """Create/migrate through store.connect() once; tolerate a scan holding
+    the write lock (retry on the next request)."""
+    global _schema_ready
+    if _schema_ready:
+        return
+    try:
+        with connect():
+            pass
+        _schema_ready = True
+    except sqlite3.OperationalError:
+        pass
+
+
+def _row_to_dict(r: sqlite3.Row) -> dict:
+    d = dict(r)
+    for k in ("meta", "why", "rundown"):
+        try:
+            d[k] = json.loads(d[k]) if d.get(k) else ({} if k != "why" else [])
+        except (json.JSONDecodeError, TypeError):
+            d[k] = {} if k != "why" else []
+    if not d.get("rundown"):
+        d["rundown"] = None
+    d["status"] = d.get("status") or "new"
+    return d
+
+
+def create_app() -> Flask:
+    app = Flask(__name__, template_folder=str(TEMPLATES_DIR), static_folder=str(STATIC_DIR))
+    app.config["TEMPLATES_AUTO_RELOAD"] = True
+    app.jinja_env.auto_reload = True
+    app.config["SEND_FILE_MAX_AGE_DEFAULT"] = 0
+
+    @app.before_request
+    def _before():
+        _ensure_schema()
+
+    @app.get("/")
+    def index():
+        # Embed the default view so the first paint has content; the client
+        # then re-queries with its saved preferences.
+        try:
+            with app.test_request_context("/api/items?min_score=60&days=7&status=new&status=read&status=starred"):
+                initial_items = list_items().get_json()
+            with app.test_request_context("/api/stats"):
+                initial_stats = stats().get_json()
+        except Exception as e:  # never let a DB hiccup blank the page
+            log.warning("initial data failed: %s", e)
+            initial_items, initial_stats = [], {}
+        return render_template("dashboard.html",
+                               initial=json.dumps({"items": initial_items, "stats": initial_stats}))
+
+    @app.get("/api/items")
+    def list_items():
+        """Filtered, ordered items. Text search and per-project filters are
+        done server-side; grouping and keyboard state live in the client."""
+        if not DB_PATH.exists():
+            return jsonify([])
+        min_score = int(request.args.get("min_score", 0))
+        statuses = request.args.getlist("status") or ["new", "read", "starred"]
+        statuses = [s for s in statuses if s in STATUSES] or ["new"]
+        days = int(request.args.get("days", 0))          # 0 = all
+        project = request.args.get("project", "").strip()
+        kind = request.args.get("kind", "").strip()      # github | hn | ""
+        q = request.args.get("q", "").strip().lower()
+        include_unscored = request.args.get("include_unscored") == "1"
+
+        where = [f"COALESCE(status, 'new') IN ({','.join('?' * len(statuses))})"]
+        params: list = list(statuses)
+        if include_unscored:
+            where.append("(score IS NULL OR score >= ?)")
+        else:
+            where.append("score >= ?")
+        params.append(min_score)
+        if days:
+            where.append("julianday('now') - julianday(first_seen) <= ?")
+            params.append(days)
+        if project:
+            where.append("COALESCE(project, 'general') = ?")
+            params.append(project)
+        if kind in ("github", "hn"):
+            where.append("kind = ?")
+            params.append(kind)
+        sql = (f"SELECT * FROM items WHERE {' AND '.join(where)} "
+               "ORDER BY score IS NULL, score DESC, first_seen DESC")
+        with _connect() as con:
+            rows = con.execute(sql, params).fetchall()
+        out = [_row_to_dict(r) for r in rows]
+        if q:
+            def hit(d: dict) -> bool:
+                hay = " ".join([
+                    d.get("title") or "", d.get("summary") or "", d.get("rationale") or "",
+                    d.get("project") or "", " ".join(d.get("why") or []),
+                    json.dumps(d.get("rundown") or {}),
+                ]).lower()
+                return q in hay
+            out = [d for d in out if hit(d)]
+        return jsonify(out)
+
+    @app.post("/api/items/<path:fingerprint>/status")
+    def set_status(fingerprint: str):
+        status = (request.get_json(silent=True) or {}).get("status")
+        if status not in STATUSES:
+            abort(400, f"status must be one of {sorted(STATUSES)}")
+        with _connect() as con:
+            ok = store_set_status(con, fingerprint, status)
+            con.commit()
+        if not ok:
+            abort(404)
+        return jsonify({"fingerprint": fingerprint, "status": status})
+
+    @app.post("/api/items/<path:fingerprint>/dive")
+    def dive(fingerprint: str):
+        """Run the deep pass for one item on demand. Synchronous: 6-20 s with
+        the model warm, longer if it has to load. The client shows a spinner."""
+        from .config import load_profile, load_settings
+        from .deep import gather, rundown
+        from .resident import apply_resident
+        with _connect() as con:
+            r = get_row(con, fingerprint)
+        if r is None:
+            abort(404)
+        settings = load_settings()
+        profile = load_profile()
+        apply_resident(settings.ollama)
+        it = row_to_item(r)
+        try:
+            ctx = gather(it, settings)
+            rd = rundown(settings.ollama, profile, it, ctx)
+        except Exception as e:  # Ollama down, network, etc.
+            log.warning("dive failed for %s: %s", fingerprint, e)
+            abort(502, f"dive failed: {e}")
+        with _connect() as con:
+            set_rundown(con, fingerprint, rd)
+            # gather() may have refreshed repo facts (stars, license, pushed_at)
+            con.execute("UPDATE items SET meta = ?, summary = ? WHERE fingerprint = ?",
+                        (json.dumps(it.meta), it.summary, fingerprint))
+            con.commit()
+        return jsonify({"fingerprint": fingerprint, "rundown": rd, "meta": it.meta, "summary": it.summary})
+
+    @app.post("/api/items/<path:fingerprint>/discuss")
+    def discuss_item(fingerprint: str):
+        """Write a briefing and open a conversation about the item in a new
+        terminal window: {"with": "claude"} (Claude Code, opus by default) or
+        {"with": "local"} (streaming chat on the resident Ollama model)."""
+        from .config import load_profile, load_settings
+        from .discuss import start
+        with_ = (request.get_json(silent=True) or {}).get("with", "claude")
+        if with_ not in ("claude", "local"):
+            abort(400, "with must be 'claude' or 'local'")
+        with _connect() as con:
+            r = get_row(con, fingerprint)
+        if r is None:
+            abort(404)
+        try:
+            result = start(_row_to_dict(r), load_profile(), load_settings(), with_)
+        except Exception as e:
+            log.warning("discuss failed for %s: %s", fingerprint, e)
+            abort(502, f"discuss failed: {e}")
+        return jsonify({"fingerprint": fingerprint, **result})
+
+    @app.get("/api/stats")
+    def stats():
+        if not DB_PATH.exists():
+            return jsonify({"total": 0, "by_status": {}, "projects": [], "unscored": 0, "today": 0})
+        today = date.today().isoformat()
+        with _connect() as con:
+            by_status = {r["status"] or "new": r["n"] for r in con.execute(
+                "SELECT COALESCE(status,'new') AS status, COUNT(*) AS n FROM items GROUP BY status")}
+            projects = [r["p"] for r in con.execute(
+                "SELECT COALESCE(project,'general') AS p, COUNT(*) AS n FROM items "
+                "WHERE score IS NOT NULL GROUP BY p ORDER BY n DESC")]
+            unscored = con.execute("SELECT COUNT(*) FROM items WHERE score IS NULL").fetchone()[0]
+            today_n = con.execute("SELECT COUNT(*) FROM items WHERE substr(first_seen,1,10) = ?",
+                                  (today,)).fetchone()[0]
+            total = sum(by_status.values())
+        return jsonify({"total": total, "by_status": by_status, "projects": projects,
+                        "unscored": unscored, "today": today_n})
+
+    return app
+
+
+def main(host: str = "127.0.0.1", port: int = 8766) -> None:
+    app = create_app()
+    app.run(host=host, port=port, debug=False, use_reloader=False)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,125 @@
+# news-scan interests profile. This text is what the scorer reads, so edit it
+# freely in plain language. Every field is optional; more specific = better
+# discrimination. `topics` doubles as the HN keyword-search list.
+
+about: |
+  Software engineer, full-stack/backend generalist (Python, TypeScript, some
+  Rust), on Arch Linux with Hyprland. Runs local LLMs on an AMD Radeon AI PRO
+  R9700 32 GB through Ollama on ROCm; no paid cloud APIs. Heavy daily Claude
+  Code user. Currently job-searching and building portfolio projects.
+
+projects:
+  - name: crystal-battle
+    summary: >
+      Pokemon Showdown battle AI for Gen 9 OU and Monotype: MCTS over a forked
+      Rust battle engine (poke-engine), value/policy/lead nets, self-play
+      distillation, live ladder play through poke-env, benches against foul-play.
+    stack: [python, rust, pytorch, mcts, pokemon-showdown, poke-env]
+    wants:
+      - game-tree search and imperfect-information game AI techniques
+      - Pokemon Showdown tooling, replay datasets, damage calc engines
+      - value-net / policy-net training tricks that transfer to a small domain
+
+  - name: red-recomp
+    summary: >
+      A local Gemma agent playing Pokemon Red end to end through a harness:
+      exploration ledgers, campaign replanning from journals, area blocks,
+      run-arc meters. Long-horizon planning with a small local model.
+    stack: [python, ollama, gemma, emulator-harness]
+    wants:
+      - LLM game agents and long-horizon agent memory / planning
+      - harness design that keeps judgment in the model
+      - evals and prompting techniques for small local models
+
+  - name: airi-commentator
+    summary: >
+      Live AI battle commentary duo (two personas) with VRM avatars through
+      AIRI; Blender-built avatars; TTS optional.
+    stack: [typescript, electron, vrm, blender, tts]
+    wants: [VTuber and avatar tooling, streaming overlays, local TTS, VRM pipelines]
+
+  - name: grounded-rag
+    summary: >
+      Local citation-grounded RAG (FastAPI, Postgres pgvector, Ollama) with a
+      question-answer eval suite; also exposed as an MCP tool.
+    stack: [python, fastapi, postgres, pgvector, ollama, mcp]
+    wants: [retrieval and reranking, hybrid BM25 + vector search, RAG evals, MCP server patterns]
+
+  - name: scanners
+    summary: >
+      Daily local scanners (job-scan, news-scan): scrapers and public APIs,
+      items scored by local Gemma with decomposed rubrics, SQLite dedup,
+      systemd timers, markdown reports and desktop notifications.
+    stack: [python, sqlite, requests, ollama, systemd]
+    wants: [scraping techniques, structured-output prompting, local-LLM batch scoring]
+
+  - name: claude-code-workflow
+    summary: >
+      Runs long autonomous Claude Code sessions daily: hooks, plugins, MCP
+      servers, skills, persistent memory, subagents.
+    stack: [claude-code, mcp, hooks, skills]
+    wants:
+      - agent harness tooling and context-window management
+      - MCP servers actually worth installing
+      - hooks / skills / memory patterns, agent evals
+
+  - name: local-llm-rig
+    summary: >
+      Ollama on the R9700 (ROCm): Gemma 4 26b-a4b and 31b, Qwen 3.x; torch
+      ROCm venvs; Qwen TTS. Interested in anything that runs better locally.
+    stack: [ollama, rocm, amdgpu, gemma, qwen, pytorch, llama.cpp]
+    wants:
+      - new open-weight models that fit in 32 GB, quantization, speculative decoding
+      - ROCm / AMD inference improvements
+      - local TTS / STT
+
+  - name: desktop
+    summary: >
+      Arch Linux, Hyprland under uwsm, waybar, kitty (plus tmux, lightly
+      used), LazyVim, a custom theme pipeline across ~30 apps, dotfiles via
+      dotbare, btrfs + snapper.
+    stack: [arch, hyprland, wayland, kitty, tmux, neovim, lua, bash]
+    wants: [Hyprland ecosystem, Wayland tooling, neovim plugins, terminal tools]
+
+  - name: kitty-run-redux
+    summary: Small Godot game published to itch.io.
+    stack: [godot, gdscript]
+    wants: [Godot tooling, small-game dev techniques]
+
+# Used for HN keyword search (each is one API call per run) and as scoring hints.
+topics:
+  - claude code
+  - mcp server
+  - ollama
+  - rocm
+  - hyprland
+  - pokemon showdown
+  - mcts
+  - godot
+  - local llm
+  - open weights
+  - rag
+  - neovim
+  - llama.cpp
+  - coding agent
+
+# Things already in use: a clone of one of these is low novelty.
+already_have:
+  - Ollama with Gemma 4 and Qwen 3
+  - Claude Code with hooks, plugins, skills, memory, subagents
+  - Hyprland, waybar, kitty, LazyVim
+  - pgvector RAG with citation grounding
+  - poke-env, Pokemon Showdown local server, poke-engine fork
+  - systemd-timer scanners with SQLite dedup
+  - Blender + VRM avatar pipeline
+  - Qwen TTS
+
+# Score these down hard.
+avoid:
+  - crypto / web3 / tokens
+  - fundraising, valuations, hiring or layoff news
+  - generic SaaS launches and marketing pages
+  - politics and culture-war threads
+  - opinion pieces with no technique or tool behind them
+  - macOS-only or Windows-only tools
+  - services that only work through a paid cloud API

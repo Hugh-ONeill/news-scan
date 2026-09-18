@@ -1,0 +1,90 @@
+# news-scan settings
+
+# Ollama model used for scoring. Same local Gemma job-scan uses; running right
+# after job-scan means it is already resident.
+ollama:
+  host: http://localhost:11434
+  model: gemma4:26b-a4b-it-q4_K_M
+  # The deep pass (README / article + comments) gets more context. Same model
+  # by default; set deep_model to the dense 31b for better prose if the VRAM
+  # is free at run time.
+  deep_model: gemma4:26b-a4b-it-q4_K_M
+  num_ctx: 8192
+  deep_num_ctx: 16384
+  timeout: 240
+  # Resident-first: if another tenant (the red-recomp chain) already has a
+  # Gemma loaded, use THAT model at its exact context size instead of the
+  # defaults above. Ollama reloads the runner on any model/num_ctx mismatch and
+  # the two Gemmas can't share 32 GB, so mismatching means eviction ping-pong
+  # (measured 2026-09-09: 150-250 evictions per morning, scoring 13x slower).
+  # Nothing loaded -> defaults. Cost: scores drift a little between 31b and
+  # 26b days. Waiting for the scanners to finish before starting the chain is
+  # still the better plan; this is the safety net for when they collide.
+  prefer_resident: true
+  resident_families: [gemma4]
+
+# Items below this final score are stored as seen but collapsed in the report.
+min_score: 60
+# Highlighted at the top of the report and in notify-send.
+top_n: 10
+notify_urgency: normal
+# Hard cap on items triaged per run (first-run backlog protection).
+max_score_per_run: 120
+
+# Deep pass: items scoring at least deep_min_score get a full rundown (what it
+# is, maturity signals, fit for a named project, how to use it, caveats) built
+# from the README (GitHub) or the article + top comments (HN). Capped per run
+# because each one is a long prompt.
+deep_min_score: 72
+deep_max_per_run: 5
+deep_readme_chars: 12000
+deep_article_chars: 8000
+deep_comments: 8
+
+# How the LLM's sub-scores combine into the final 0-100 (see matcher.combine):
+#   base  = relevance
+#           * (novelty_floor       + (1-novelty_floor)      * novelty/100)        # gate
+#           * (actionability_floor + (1-actionability_floor)* actionability/100)  # gate
+#   final = clamp(base + popularity_points)
+# popularity_points = popularity_max * log10(1 + stars_today|points) / 3, capped,
+# so ~1000 stars-today or points earns the full bonus, ~10 earns a third.
+scoring:
+  # Gates bite only when a dimension is genuinely low: rel 90 / nov 70 / act 80
+  # lands ~72, rel 90 with nov 10 lands ~50 (below cutoff).
+  novelty_floor: 0.55
+  actionability_floor: 0.65
+  popularity_max: 10
+
+sources:
+  github_trending: true
+  # "" = all languages. Each entry is one page fetch per run.
+  github_trending_languages: ["", "python", "rust"]
+  github_trending_since: daily     # daily | weekly | monthly
+  # New repos by stars (catches launches that never hit the trending page).
+  github_search: true
+  github_search_days: 7
+  github_search_min_stars: 200
+  github_search_max: 30
+  hn_front: true
+  hn_front_max: 60
+  # Keyword search over recent stories: the leg that finds niche items which
+  # never reach the front page. Queries default to profile.yaml `topics`.
+  hn_search: true
+  hn_search_hours: 36
+  hn_search_min_points: 2
+  hn_search_max_per_query: 10
+  hn_queries: []
+
+# "Discuss" (dashboard button / `news-scan discuss`): opens a terminal window
+# with a conversation seeded by a briefing file (reports/discuss/<date>-<slug>.md)
+# built from the item, its rundown and your profile.
+#   claude: `claude --model <claude_model>` started in claude_cwd, which matters
+#           because Claude's memory is per working directory (~ carries the
+#           project memories).
+#   local:  a small streaming chat REPL on the resident Ollama model.
+discuss:
+  claude_model: opus
+  claude_cwd: "~"
+  claude_args: []
+  terminal: kitty
+  local_think: false

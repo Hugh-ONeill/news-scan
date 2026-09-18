@@ -1,0 +1,106 @@
+"""Hacker News via the Algolia API (free, no key)."""
+from __future__ import annotations
+
+import logging
+import time
+
+from .base import Item, get, html_to_text, trim
+
+log = logging.getLogger(__name__)
+
+ALGOLIA = "https://hn.algolia.com/api/v1"
+
+
+def _item(h: dict, source: str) -> Item:
+    oid = str(h.get("objectID"))
+    hn_url = f"https://news.ycombinator.com/item?id={oid}"
+    url = h.get("url") or hn_url
+    text = h.get("story_text") or ""
+    return Item(
+        fingerprint=f"hn:{oid}",
+        kind="hn",
+        source=source,
+        title=(h.get("title") or "").strip(),
+        url=url,
+        hn_url=hn_url,
+        summary=trim(html_to_text(text), 1200) if text else "",
+        meta={
+            "points": int(h.get("points") or 0),
+            "comments": int(h.get("num_comments") or 0),
+            "author": h.get("author") or "",
+            "created_at": h.get("created_at") or "",
+            "domain": _domain(url),
+        },
+        posted_at=h.get("created_at") or "",
+    )
+
+
+def _domain(url: str) -> str:
+    try:
+        host = url.split("//", 1)[1].split("/", 1)[0]
+        return host[4:] if host.startswith("www.") else host
+    except IndexError:
+        return ""
+
+
+def front_page(max_items: int) -> list[Item]:
+    try:
+        hits = get(f"{ALGOLIA}/search", params={"tags": "front_page", "hitsPerPage": max_items}).json()["hits"]
+    except Exception as e:
+        log.warning("hn front page failed: %s", e)
+        return []
+    items = [_item(h, "hn-front") for h in hits]
+    log.info("hn front page: %d stories", len(items))
+    return items
+
+
+def search(queries: list[str], hours: int, min_points: int, max_per_query: int) -> list[Item]:
+    since = int(time.time()) - hours * 3600
+    out: list[Item] = []
+    seen: set[str] = set()
+    for q in queries:
+        try:
+            hits = get(f"{ALGOLIA}/search_by_date", params={
+                "query": q, "tags": "story",
+                "numericFilters": f"created_at_i>{since},points>={min_points}",
+                "hitsPerPage": max_per_query,
+            }).json()["hits"]
+        except Exception as e:
+            log.warning("hn search %r failed: %s", q, e)
+            continue
+        n = 0
+        for h in hits:
+            oid = str(h.get("objectID"))
+            if oid in seen:
+                continue
+            seen.add(oid)
+            it = _item(h, "hn-search")
+            it.meta["query"] = q
+            out.append(it)
+            n += 1
+        log.info("hn search %r: %d new", q, n)
+    return out
+
+
+def story(object_id: str) -> dict:
+    """Full item with nested comments (Algolia items endpoint)."""
+    return get(f"{ALGOLIA}/items/{object_id}").json()
+
+
+def top_comments(object_id: str, n: int, each_chars: int = 700) -> list[str]:
+    """First n top-level comments, HTML stripped and trimmed. Algolia returns
+    children in display order, which on HN is roughly by rank."""
+    try:
+        data = story(object_id)
+    except Exception as e:
+        log.info("hn comments for %s failed: %s", object_id, e)
+        return []
+    out: list[str] = []
+    for c in data.get("children") or []:
+        t = c.get("text")
+        if not t:
+            continue
+        out.append(f"{c.get('author') or '?'}: {trim(html_to_text(t), each_chars)}")
+        if len(out) >= n:
+            break
+    return out
