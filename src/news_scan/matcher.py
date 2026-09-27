@@ -55,6 +55,9 @@ APIs)? Open source + Linux + runs locally = high. Paid-cloud-only, macOS or
 Windows only, closed beta, hardware they lack = low. A pure news item can
 still score mid if it changes a decision the reader is facing.
 
+If the title and description do not say what the item is, do not guess from
+its name or domain: rate relevance 0-24 and say it is unclear in the rationale.
+
 project — the single named project the item most touches, exactly as spelled
 in PROFILE, or "general" if none.
 
@@ -104,8 +107,8 @@ def _signals(it: Item) -> str:
         parts.append(f"{m.get('points', 0)} points, {m.get('comments', 0)} comments")
         if m.get("domain"):
             parts.append(f"domain {m['domain']}")
-        if m.get("query"):
-            parts.append(f"matched search '{m['query']}'")
+        # Not the search query that found it: that is provenance, not evidence,
+        # and on a title-only post the model took it as the answer.
     return "; ".join(parts) or "(none)"
 
 
