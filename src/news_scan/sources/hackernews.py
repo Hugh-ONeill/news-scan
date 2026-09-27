@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import time
 
 from .base import Item, get, html_to_text, trim
@@ -54,7 +55,19 @@ def front_page(max_items: int) -> list[Item]:
     return items
 
 
+def _mentions(h: dict, query: str) -> bool:
+    """Every word of `query` appears as a whole word in the title, URL or post
+    text. Algolia also matches the author field, which says nothing about the
+    story."""
+    hay = " ".join(h.get(k) or "" for k in ("title", "url", "story_text")).lower()
+    return all(re.search(rf"\b{re.escape(w)}\b", hay) for w in query.lower().split())
+
+
 def search(queries: list[str], hours: int, min_points: int, max_per_query: int) -> list[Item]:
+    """Stories that literally mention a query. Algolia's defaults allow typos
+    and prefix matches, which on short topics are almost all noise ("rocm"
+    matched "rock" in zapfast.rocks, "rag" matched nearly anything), so both
+    are off and each hit is checked for a whole-word mention."""
     since = int(time.time()) - hours * 3600
     out: list[Item] = []
     seen: set[str] = set()
@@ -64,6 +77,7 @@ def search(queries: list[str], hours: int, min_points: int, max_per_query: int) 
                 "query": q, "tags": "story",
                 "numericFilters": f"created_at_i>{since},points>={min_points}",
                 "hitsPerPage": max_per_query,
+                "typoTolerance": "false", "queryType": "prefixNone",
             }).json()["hits"]
         except Exception as e:
             log.warning("hn search %r failed: %s", q, e)
@@ -71,7 +85,7 @@ def search(queries: list[str], hours: int, min_points: int, max_per_query: int) 
         n = 0
         for h in hits:
             oid = str(h.get("objectID"))
-            if oid in seen:
+            if oid in seen or not _mentions(h, q):
                 continue
             seen.add(oid)
             it = _item(h, "hn-search")
