@@ -57,11 +57,15 @@ def front_page(max_items: int) -> list[Item]:
 
 
 def _mentions(h: dict, query: str) -> bool:
-    """Every word of `query` appears as a whole word in the title, URL or post
-    text. Algolia also matches the author field, which says nothing about the
-    story."""
+    """Every word of `query` appears as a whole word, singular or plural, in
+    the title, URL or post text ("open weights" matches "open-weight LLM").
+    Algolia also matches the author field, which says nothing about the story."""
     hay = " ".join(h.get(k) or "" for k in ("title", "url", "story_text")).lower()
-    return all(re.search(rf"\b{re.escape(w)}\b", hay) for w in query.lower().split())
+    return all(re.search(rf"\b{re.escape(_singular(w))}(?:s|es)?\b", hay) for w in query.lower().split())
+
+
+def _singular(word: str) -> str:
+    return word[:-1] if len(word) > 3 and word.endswith("s") and not word.endswith("ss") else word
 
 
 def search(queries: list[str], hours: int, min_points: int, max_per_query: int) -> list[Item]:
