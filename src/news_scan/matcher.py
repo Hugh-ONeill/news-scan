@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 import requests
 
 from .config import OllamaConfig, Profile, ScoringConfig
+from .sources import hackernews
 from .sources.base import Item, trim
 
 log = logging.getLogger(__name__)
@@ -138,6 +139,18 @@ def combine(relevance: int, novelty: int, actionability: int, popularity: int,
     return _clamp(base + popularity_points(popularity, scoring))
 
 
+def _description(it: Item) -> str:
+    """The item's own text, or for an HN link post with none, the opening of
+    the linked page (labeled, so the model knows where it came from)."""
+    if it.summary.strip():
+        return trim(it.summary, 2500)
+    if it.kind == "hn":
+        page = hackernews.link_excerpt(it.url, 1500)
+        if page:
+            return "(no post text; opening of the linked page)\n" + page
+    return "(no description)"
+
+
 def score_item(cfg: OllamaConfig, profile: Profile, it: Item, scoring: ScoringConfig) -> Match:
     user = USER_TMPL.format(
         profile=trim(profile.render(), 7000),
@@ -146,7 +159,7 @@ def score_item(cfg: OllamaConfig, profile: Profile, it: Item, scoring: ScoringCo
         title=it.title,
         url=it.url,
         signals=_signals(it),
-        summary=trim(it.summary, 2500) or "(no description)",
+        summary=_description(it),
     )
     payload = {
         "model": cfg.model,

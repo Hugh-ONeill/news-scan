@@ -5,6 +5,7 @@ import logging
 import re
 import time
 
+from . import github_api
 from .base import Item, get, html_to_text, trim
 
 log = logging.getLogger(__name__)
@@ -94,6 +95,29 @@ def search(queries: list[str], hours: int, min_points: int, max_per_query: int) 
             n += 1
         log.info("hn search %r: %d new", q, n)
     return out
+
+
+_GH_REPO = re.compile(r"^https?://(?:www\.)?github\.com/([\w.-]+/[\w.-]+?)(?:\.git)?/?(?:[#?].*)?$")
+
+
+def link_excerpt(url: str, n: int) -> str:
+    """The opening of whatever a link post points at: a repo's README, or
+    the page text. For triaging posts whose title is only a product name.
+    Empty when there is nothing fetchable."""
+    if not url or "news.ycombinator.com" in url:
+        return ""
+    m = _GH_REPO.match(url)
+    if m:
+        text = github_api.readme(m.group(1))
+    else:
+        try:
+            resp = get(url, timeout=15)
+        except Exception as e:
+            log.info("link excerpt for %s failed: %s", url, e)
+            return ""
+        ctype = resp.headers.get("content-type", "")
+        text = html_to_text(resp.text) if "html" in ctype or "text" in ctype else ""
+    return trim(text, n) if text.strip() else ""
 
 
 def story(object_id: str) -> dict:
