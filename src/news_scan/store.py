@@ -46,6 +46,9 @@ MIGRATIONS: list[tuple[str, str]] = [
     ("breakout",        "ALTER TABLE items ADD COLUMN breakout INTEGER DEFAULT 0"),
     ("breakout_reason", "ALTER TABLE items ADD COLUMN breakout_reason TEXT"),
     ("breakout_at",     "ALTER TABLE items ADD COLUMN breakout_at TEXT"),
+    # Cross-source subject key (2026-09-18): gh:owner/repo for a repo and any
+    # HN story linking to it, else the fingerprint. See subject.py.
+    ("subject",         "ALTER TABLE items ADD COLUMN subject TEXT"),
 ]
 
 # Idempotent data fixes, run on EVERY connect (never tied to column creation).
@@ -61,8 +64,43 @@ def _apply_migrations(con: sqlite3.Connection) -> None:
     for col, ddl in MIGRATIONS:
         if col not in existing:
             con.execute(ddl)
+    con.execute("CREATE INDEX IF NOT EXISTS idx_items_subject ON items(subject)")
     for sql in BACKFILLS:
         con.execute(sql)
+    _backfill_subjects(con)
+
+
+def _backfill_subjects(con: sqlite3.Connection) -> None:
+    """Fill subject for rows that predate it. Needs URL parsing, so it is
+    Python rather than a SQL BACKFILL; idempotent (touches NULLs only)."""
+    from .subject import subject_of
+    rows = con.execute("SELECT fingerprint, kind, url FROM items WHERE subject IS NULL").fetchall()
+    if rows:
+        con.executemany("UPDATE items SET subject = ? WHERE fingerprint = ?",
+                        [(subject_of(r["kind"], r["fingerprint"], r["url"]), r["fingerprint"]) for r in rows])
+
+
+def _set_subject(con: sqlite3.Connection, it: Item) -> None:
+    from .subject import subject_of
+    con.execute("UPDATE items SET subject = ? WHERE fingerprint = ?",
+                (subject_of(it.kind, it.fingerprint, it.url), it.fingerprint))
+
+
+def siblings(con: sqlite3.Connection, fingerprint: str) -> list[sqlite3.Row]:
+    """Other rows about the same subject (e.g. the HN post for a repo)."""
+    return con.execute(
+        "SELECT * FROM items WHERE subject = (SELECT subject FROM items WHERE fingerprint = ?) "
+        "AND fingerprint != ?", (fingerprint, fingerprint)).fetchall()
+
+
+def update_verdict(con: sqlite3.Connection, fingerprint: str, m) -> None:
+    """Write a triage verdict without touching last_seen/meta (for siblings
+    that were not fetched this run)."""
+    con.execute(
+        "UPDATE items SET score = ?, relevance = ?, novelty = ?, actionability = ?, project = ?, "
+        "rationale = ?, why = ? WHERE fingerprint = ?",
+        (m.score, m.relevance, m.novelty, m.actionability, m.project, m.rationale,
+         json.dumps(m.why), fingerprint))
 
 
 @contextmanager
@@ -122,6 +160,7 @@ def record_unscored(con: sqlite3.Connection, it: Item) -> None:
         (it.fingerprint, it.kind, it.source, it.title, it.url, it.hn_url, it.summary,
          json.dumps(it.meta), it.posted_at, now, now),
     )
+    _set_subject(con, it)
 
 
 def record_scored(con: sqlite3.Connection, it: Item, m) -> None:
@@ -146,24 +185,34 @@ def record_scored(con: sqlite3.Connection, it: Item, m) -> None:
          json.dumps(it.meta), it.posted_at, m.score, m.relevance, m.novelty, m.actionability,
          m.project, m.rationale, json.dumps(m.why), now, now),
     )
+    _set_subject(con, it)
+
+
+# Subject-wide writes: a breakout, a rundown or a status on one row of a
+# subject applies to every row of it (the repo and the HN post linking to it).
+_SUBJECT_ROWS = ("(fingerprint = ? OR subject = (SELECT subject FROM items WHERE fingerprint = ?))")
 
 
 def flag_breakout(con: sqlite3.Connection, fingerprint: str, reason: str, at: str | None = None) -> bool:
-    """Mark an item as a breakout. Returns True only the first time, so callers
-    notify once per item even though every run re-detects it."""
-    cur = con.execute(
-        "UPDATE items SET breakout = 1, breakout_reason = ?, breakout_at = ? "
-        "WHERE fingerprint = ? AND COALESCE(breakout, 0) = 0",
-        (reason, at or _now(), fingerprint),
-    )
-    if cur.rowcount == 0:  # already flagged: keep the reason current, not the time
-        con.execute("UPDATE items SET breakout_reason = ? WHERE fingerprint = ?", (reason, fingerprint))
-    return cur.rowcount > 0
+    """Mark an item (and its siblings) as a breakout. Returns True only the
+    first time the SUBJECT is flagged, so a repo already flagged from trending
+    does not notify again when its HN post breaks out."""
+    already = con.execute(
+        f"SELECT 1 FROM items WHERE {_SUBJECT_ROWS} AND COALESCE(breakout, 0) = 1 LIMIT 1",
+        (fingerprint, fingerprint)).fetchone() is not None
+    at = at or _now()
+    con.execute(
+        f"UPDATE items SET breakout = 1, breakout_reason = ?, breakout_at = ? "
+        f"WHERE {_SUBJECT_ROWS} AND COALESCE(breakout, 0) = 0",
+        (reason, at, fingerprint, fingerprint))
+    # Keep this row's reason current (numbers move); siblings keep theirs.
+    con.execute("UPDATE items SET breakout_reason = ? WHERE fingerprint = ?", (reason, fingerprint))
+    return not already
 
 
 def set_rundown(con: sqlite3.Connection, fingerprint: str, rundown: dict) -> None:
-    con.execute("UPDATE items SET rundown = ? WHERE fingerprint = ?",
-                (json.dumps(rundown), fingerprint))
+    con.execute(f"UPDATE items SET rundown = ? WHERE {_SUBJECT_ROWS}",
+                (json.dumps(rundown), fingerprint, fingerprint))
 
 
 def set_scores(con: sqlite3.Connection, fingerprint: str, score: int) -> None:
@@ -171,7 +220,7 @@ def set_scores(con: sqlite3.Connection, fingerprint: str, score: int) -> None:
 
 
 def set_status(con: sqlite3.Connection, fingerprint: str, status: str) -> bool:
-    cur = con.execute("UPDATE items SET status = ? WHERE fingerprint = ?", (status, fingerprint))
+    cur = con.execute(f"UPDATE items SET status = ? WHERE {_SUBJECT_ROWS}", (status, fingerprint, fingerprint))
     return cur.rowcount > 0
 
 

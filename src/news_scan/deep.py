@@ -40,65 +40,99 @@ def _age(iso: str) -> str:
     return f"{days} days ago" if days < 60 else f"{days // 30} months ago"
 
 
-def gather(it: Item, settings: Settings) -> str:
-    """Text context for the rundown prompt. Never raises: a missing piece is
-    reported inline so the model knows what it did not see."""
+def _repo_parts(full: str, it: Item, settings: Settings, adopt_description: bool) -> list[str]:
+    """REPO FACTS + README for owner/repo. Refreshes the item's repo meta;
+    only a GitHub item adopts the repo description as its summary (an HN
+    story keeps its own text)."""
     parts: list[str] = []
+    try:
+        r = github_api.repo(full)
+        it.meta.update({
+            "stars": int(r.get("stargazers_count") or 0),
+            "forks": int(r.get("forks_count") or 0),
+            "open_issues": int(r.get("open_issues_count") or 0),
+            "created_at": r.get("created_at") or it.meta.get("created_at", ""),
+            "pushed_at": r.get("pushed_at") or "",
+            "license": (r.get("license") or {}).get("spdx_id") or "",
+            "language": r.get("language") or it.meta.get("language", ""),
+            "archived": bool(r.get("archived")),
+            "topics": list(r.get("topics") or [])[:10],
+        })
+        if adopt_description and r.get("description"):
+            it.summary = r["description"]
+        m = it.meta
+        act = github_api.activity(full)
+        it.meta.update({k: v for k, v in act.items() if k != "page"})
+        if act.get("days_since_human_commit") is not None:
+            act_str = (f"last NON-BOT commit {act['days_since_human_commit']} days ago, "
+                       f"{act['human_commits_in_page']} of the last {act['page']} commits are human")
+        elif act:
+            act_str = f"none of the last {act['page']} commits are human (bots only)"
+        else:
+            act_str = "commit activity unavailable"
+        parts.append(
+            f"REPO FACTS ({full}): "
+            f"{m['stars']} stars, {m['forks']} forks, {m['open_issues']} open issues; "
+            f"created {_age(m['created_at'])}, last push {_age(m['pushed_at'])} "
+            f"(pushes can be bots: {act_str}); "
+            f"license {m['license'] or 'none stated'}; language {m['language'] or '?'}; "
+            f"archived={m['archived']}"
+        )
+    except Exception as e:
+        parts.append(f"REPO FACTS: unavailable ({e})")
+    readme = github_api.readme(full)
+    parts.append("README:\n" + (trim(clean_readme(readme), settings.deep_readme_chars) if readme else "(no README)"))
+    return parts
+
+
+def _hn_comment_parts(hn_ids: list[str], settings: Settings) -> list[str]:
+    """Top comments across one or more HN threads about the same subject
+    (a repo is often posted more than once), within the usual comment budget."""
+    per = max(2, settings.deep_comments // max(1, len(hn_ids)))
+    comments: list[str] = []
+    for oid in hn_ids:
+        comments += hackernews.top_comments(oid, per)
+    comments = comments[: settings.deep_comments]
+    return ["TOP HN COMMENTS:\n" + ("\n\n".join(comments) if comments else "(none)")]
+
+
+def gather(it: Item, settings: Settings, hn_ids: list[str] | tuple = ()) -> str:
+    """Text context for the rundown prompt. Never raises: a missing piece is
+    reported inline so the model knows what it did not see.
+
+    `hn_ids` are HN threads about the same subject (store.siblings): a repo's
+    rundown then weighs the README against what HN said about it. An HN story
+    that links into a GitHub repo is gathered from the repo (facts + README)
+    rather than by scraping GitHub's HTML page as if it were an article."""
+    from .subject import repo_of_url
+    parts: list[str] = []
+    hn_ids = [str(x) for x in hn_ids]
     if it.kind == "github":
-        full = it.title
-        try:
-            r = github_api.repo(full)
-            it.meta.update({
-                "stars": int(r.get("stargazers_count") or 0),
-                "forks": int(r.get("forks_count") or 0),
-                "open_issues": int(r.get("open_issues_count") or 0),
-                "created_at": r.get("created_at") or "",
-                "pushed_at": r.get("pushed_at") or "",
-                "license": (r.get("license") or {}).get("spdx_id") or "",
-                "language": r.get("language") or it.meta.get("language", ""),
-                "archived": bool(r.get("archived")),
-                "topics": list(r.get("topics") or [])[:10],
-            })
-            if r.get("description"):
-                it.summary = r["description"]
-            m = it.meta
-            act = github_api.activity(full)
-            it.meta.update({k: v for k, v in act.items() if k != "page"})
-            if act.get("days_since_human_commit") is not None:
-                act_str = (f"last NON-BOT commit {act['days_since_human_commit']} days ago, "
-                           f"{act['human_commits_in_page']} of the last {act['page']} commits are human")
-            elif act:
-                act_str = f"none of the last {act['page']} commits are human (bots only)"
-            else:
-                act_str = "commit activity unavailable"
-            parts.append(
-                "REPO FACTS: "
-                f"{m['stars']} stars, {m['forks']} forks, {m['open_issues']} open issues; "
-                f"created {_age(m['created_at'])}, last push {_age(m['pushed_at'])} "
-                f"(pushes can be bots: {act_str}); "
-                f"license {m['license'] or 'none stated'}; language {m['language'] or '?'}; "
-                f"archived={m['archived']}"
-            )
-        except Exception as e:
-            parts.append(f"REPO FACTS: unavailable ({e})")
-        readme = github_api.readme(full)
-        parts.append("README:\n" + (trim(clean_readme(readme), settings.deep_readme_chars) if readme else "(no README)"))
-    else:
-        oid = it.fingerprint.split(":", 1)[1]
-        if it.url and "news.ycombinator.com" not in it.url:
-            try:
-                resp = get(it.url, timeout=20)
-                ctype = resp.headers.get("content-type", "")
-                if "html" in ctype or "text" in ctype:
-                    parts.append("ARTICLE:\n" + trim(html_to_text(resp.text), settings.deep_article_chars))
-                else:
-                    parts.append(f"ARTICLE: not fetched (content-type {ctype})")
-            except Exception as e:
-                parts.append(f"ARTICLE: not fetched ({e})")
-        elif it.summary:
+        parts += _repo_parts(it.title, it, settings, adopt_description=True)
+        if hn_ids:
+            parts += _hn_comment_parts(hn_ids, settings)
+        return "\n\n".join(parts)
+
+    oid = it.fingerprint.split(":", 1)[1]
+    threads = [oid] + [h for h in hn_ids if h != oid]
+    repo = repo_of_url(it.url or "")
+    if repo:
+        if it.summary:
             parts.append("POST TEXT:\n" + it.summary)
-        comments = hackernews.top_comments(oid, settings.deep_comments)
-        parts.append("TOP HN COMMENTS:\n" + ("\n\n".join(comments) if comments else "(none)"))
+        parts += _repo_parts(repo, it, settings, adopt_description=False)
+    elif it.url and "news.ycombinator.com" not in it.url:
+        try:
+            resp = get(it.url, timeout=20)
+            ctype = resp.headers.get("content-type", "")
+            if "html" in ctype or "text" in ctype:
+                parts.append("ARTICLE:\n" + trim(html_to_text(resp.text), settings.deep_article_chars))
+            else:
+                parts.append(f"ARTICLE: not fetched (content-type {ctype})")
+        except Exception as e:
+            parts.append(f"ARTICLE: not fetched ({e})")
+    elif it.summary:
+        parts.append("POST TEXT:\n" + it.summary)
+    parts += _hn_comment_parts(threads, settings)
     return "\n\n".join(parts)
 
 

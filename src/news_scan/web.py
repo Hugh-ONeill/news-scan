@@ -10,6 +10,7 @@ from pathlib import Path
 from flask import Flask, abort, jsonify, render_template, request
 
 from .store import DB_PATH, connect, get_row, set_rundown, set_status as store_set_status, row_to_item
+from .store import siblings as store_siblings
 
 log = logging.getLogger(__name__)
 
@@ -54,6 +55,55 @@ def _row_to_dict(r: sqlite3.Row) -> dict:
         d["rundown"] = None
     d["status"] = d.get("status") or "new"
     return d
+
+
+def _collapse_subjects(out: list[dict]) -> list[dict]:
+    """One dashboard entry per subject (a repo and the HN posts linking to
+    it). The best-ranked row in the result stands for the subject and carries
+    the others' signals, rundown, breakout and HN discussion link; `linked`
+    lists every other row, even ones the current filters hid. Actions on the
+    entry apply to the whole subject (store writes are subject-wide)."""
+    order: list[str] = []
+    groups: dict[str, list[dict]] = {}
+    for d in out:
+        k = d.get("subject") or d["fingerprint"]
+        if k not in groups:
+            groups[k] = []
+            order.append(k)
+        groups[k].append(d)
+    linked_keys = [k for k in order if k.startswith("gh:")]
+    everyone: dict[str, list[dict]] = {}
+    if linked_keys:
+        with _connect() as con:
+            for r in con.execute(f"SELECT * FROM items WHERE subject IN ({','.join('?' * len(linked_keys))})",
+                                 linked_keys):
+                everyone.setdefault(r["subject"], []).append(_row_to_dict(r))
+    result = []
+    for k in order:
+        rep = groups[k][0]  # rows arrive ranked; first is the best of the subject
+        others = [o for o in everyone.get(k, []) if o["fingerprint"] != rep["fingerprint"]]
+        if others:
+            m = rep["meta"]
+            for o in others:
+                om = o["meta"]
+                if o["kind"] == "hn":
+                    rep["hn_url"] = rep.get("hn_url") or o.get("hn_url")
+                    for key in ("points", "comments"):
+                        if isinstance(om.get(key), int):
+                            m[key] = max(int(m.get(key) or 0), om[key])
+                else:
+                    for key in ("stars", "stars_today"):
+                        if isinstance(om.get(key), int):
+                            m[key] = max(int(m.get(key) or 0), om[key])
+                    m.setdefault("language", om.get("language", ""))
+                rep["rundown"] = rep.get("rundown") or o.get("rundown")
+                if not rep.get("breakout") and o.get("breakout"):
+                    rep["breakout"], rep["breakout_reason"] = 1, o.get("breakout_reason")
+            rep["linked"] = [{"fingerprint": o["fingerprint"], "kind": o["kind"], "source": o["source"],
+                              "title": o["title"], "hn_url": o.get("hn_url") or "", "score": o.get("score")}
+                             for o in others]
+        result.append(rep)
+    return result
 
 
 def create_app() -> Flask:
@@ -130,7 +180,7 @@ def create_app() -> Flask:
                 ]).lower()
                 return q in hay
             out = [d for d in out if hit(d)]
-        return jsonify(out)
+        return jsonify(_collapse_subjects(out))
 
     @app.post("/api/items/<path:fingerprint>/status")
     def set_status(fingerprint: str):
@@ -159,8 +209,10 @@ def create_app() -> Flask:
         profile = load_profile()
         apply_resident(settings.ollama)
         it = row_to_item(r)
+        with _connect() as con:
+            hn_ids = [x["fingerprint"].split(":", 1)[1] for x in store_siblings(con, fingerprint) if x["kind"] == "hn"]
         try:
-            ctx = gather(it, settings)
+            ctx = gather(it, settings, hn_ids)
             rd = rundown(settings.ollama, profile, it, ctx)
         except Exception as e:  # Ollama down, network, etc.
             log.warning("dive failed for %s: %s", fingerprint, e)

@@ -67,6 +67,26 @@ runs.
 .venv/bin/news-scan breakouts --backfill 7
 ```
 
+## Subjects: one verdict per thing
+
+A GitHub repo and any HN story linking to it (the repo root, a branch view
+or a release, not one issue, PR, commit or file) share a subject key,
+`gh:owner/repo`. The subject is triaged once with the merged context (repo
+description plus how HN titled it), and the verdict is written to every row,
+each keeping its own popularity bonus. A breakout, rundown or status change
+on one row applies to all of them. The dashboard and report show one entry
+carrying both sets of signals and the HN discussion link, and rundowns read
+the README plus the HN comments. `github.io` pages are not linked: they are
+mostly blog posts.
+
+Before this, asciimoo/hister scored 34 from GitHub trending and 55 from its
+HN post on the same morning.
+
+```
+.venv/bin/news-scan relink            # recompute subjects, give linked rows one verdict
+.venv/bin/news-scan relink --no-llm   # only carry flags / rundowns / status
+```
+
 ## Discuss
 
 Every expanded item has two more buttons (keys `c` and `m`): **Discuss ·

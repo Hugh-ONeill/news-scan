@@ -36,21 +36,19 @@ class Item:
 
     def badge(self) -> str:
         m = self.meta
-        if self.kind == "github":
-            parts = []
-            if m.get("stars_today"):
-                parts.append(f"+{m['stars_today']} today")
-            if m.get("stars"):
-                parts.append(f"{m['stars']} stars")
-            if m.get("language"):
-                parts.append(str(m["language"]))
-            return " · ".join(parts)
-        parts = []
+        gh, hn = [], []
+        if m.get("stars_today"):
+            gh.append(f"+{m['stars_today']} today")
+        if m.get("stars"):
+            gh.append(f"{m['stars']} stars")
+        if m.get("language"):
+            gh.append(str(m["language"]))
         if m.get("points") is not None:
-            parts.append(f"{m['points']} pts")
+            hn.append(f"{m['points']} pts")
         if m.get("comments") is not None:
-            parts.append(f"{m['comments']} comments")
-        return " · ".join(parts)
+            hn.append(f"{m['comments']} comments")
+        # A repo linked to an HN post (or vice versa) shows both sets of signals.
+        return " · ".join(gh + hn if self.kind == "github" else hn + gh)
 
 
 def get(url: str, *, params: dict | None = None, headers: dict | None = None,

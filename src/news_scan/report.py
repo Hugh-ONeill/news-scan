@@ -27,6 +27,36 @@ def _rank(s: Scored) -> tuple:
     return (-s.match.score, -s.item.popularity())
 
 
+def collapse_scored(scored: list[Scored]) -> list[Scored]:
+    """One entry per subject (a repo and the HN posts linking to it), best
+    scored first; the kept entry carries the others' signals: HN points and
+    discussion link on a repo, stars on an HN post."""
+    from .subject import subject_of
+    groups: dict[str, list[Scored]] = {}
+    for s in scored:
+        groups.setdefault(subject_of(s.item.kind, s.item.fingerprint, s.item.url), []).append(s)
+    out: list[Scored] = []
+    for members in groups.values():
+        members.sort(key=lambda s: (_rank(s), s.item.kind != "github"))
+        keep = members[0]
+        for o in members[1:]:
+            om, km = o.item.meta, keep.item.meta
+            if o.item.kind == "hn":
+                keep.item.hn_url = keep.item.hn_url or o.item.hn_url
+                for k in ("points", "comments"):
+                    if isinstance(om.get(k), int):
+                        km[k] = max(int(km.get(k) or 0), om[k])
+            else:
+                for k in ("stars", "stars_today"):
+                    if isinstance(om.get(k), int):
+                        km[k] = max(int(km.get(k) or 0), om[k])
+                km.setdefault("language", om.get("language", ""))
+            keep.rundown = keep.rundown or o.rundown
+            keep.breakout_reason = keep.breakout_reason or o.breakout_reason
+        out.append(keep)
+    return out
+
+
 def _source_tag(it: Item) -> str:
     return {
         "github-trending": "GH trending", "github-search": "GH new",
@@ -43,8 +73,8 @@ def entry(s: Scored, compact: bool = False) -> list[str]:
         meta_bits.insert(0, f"▲ {s.breakout_reason}")
     if m.project and m.project != "general":
         meta_bits.append(f"→ {m.project}")
-    if it.hn_url and it.kind == "hn":
-        meta_bits.append(f"[discussion]({it.hn_url})")
+    if it.hn_url:
+        meta_bits.append(f"[HN discussion]({it.hn_url})")
     meta = " · ".join(b for b in meta_bits if b)
     body = [head, "", f"*{meta}*", ""]
     if it.summary and it.kind == "github":
@@ -77,8 +107,10 @@ def _breakout_lines(breakouts: list[Scored] | None) -> list[str]:
 def render_markdown(scored: list[Scored], settings: Settings, deferred: int = 0, backlog: int = 0,
                     breakouts: list[Scored] | None = None) -> str:
     today = date.today().isoformat()
+    breakouts = collapse_scored(list(breakouts or []))
     bo_lines = _breakout_lines(breakouts)
-    bo_fps = {b.item.fingerprint for b in breakouts or []}
+    from .subject import subject_of
+    bo_subjects = {subject_of(b.item.kind, b.item.fingerprint, b.item.url) for b in breakouts}
     if deferred or backlog:
         return "\n".join([
             f"# news-scan {today}", "",
@@ -88,8 +120,9 @@ def render_markdown(scored: list[Scored], settings: Settings, deferred: int = 0,
         ]) + "\n"
     if not scored:
         return "\n".join([f"# news-scan {today}", "", *bo_lines, "Nothing else new today.", ""]) + "\n"
-    # A breakout is listed once, in its own section.
-    scored = [s for s in scored if s.item.fingerprint not in bo_fps]
+    # A breakout is listed once, in its own section; a subject once overall.
+    scored = [s for s in collapse_scored(scored)
+              if subject_of(s.item.kind, s.item.fingerprint, s.item.url) not in bo_subjects]
 
     above = sorted((s for s in scored if s.match.score >= settings.min_score), key=_rank)
     top = above[: settings.top_n]

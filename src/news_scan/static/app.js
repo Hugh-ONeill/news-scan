@@ -72,18 +72,25 @@ function renderMarkdown(md) {
   return out.join("");
 }
 function badge(it) {
+  // A repo linked to HN posts (or an HN post about a repo) shows both sets.
   const m = it.meta || {};
-  if (it.kind === "github") {
-    const parts = [];
-    if (m.stars_today) parts.push(`+${m.stars_today} today`);
-    if (m.stars) parts.push(`${m.stars} ★`);
-    if (m.language) parts.push(m.language);
-    return parts.join(" · ");
-  }
-  const parts = [];
-  if (m.points !== undefined) parts.push(`${m.points} pts`);
-  if (m.comments !== undefined) parts.push(`${m.comments} cmt`);
-  return parts.join(" · ");
+  const gh = [], hn = [];
+  if (m.stars_today) gh.push(`+${m.stars_today} today`);
+  if (m.stars) gh.push(`${m.stars} ★`);
+  if (m.language) gh.push(m.language);
+  if (m.points !== undefined && m.points !== null) hn.push(`${m.points} pts`);
+  if (m.comments !== undefined && m.comments !== null) hn.push(`${m.comments} cmt`);
+  return (it.kind === "github" ? gh.concat(hn) : hn.concat(gh)).join(" · ");
+}
+function linkedTag(it) {
+  if (!it.linked || !it.linked.length) return "";
+  const hn = it.linked.filter(l => l.kind === "hn").length;
+  const gh = it.linked.length - hn;
+  const bits = [];
+  if (gh) bits.push("GitHub");
+  if (hn) bits.push(hn > 1 ? `HN ×${hn}` : "HN");
+  const titles = it.linked.map(l => `${l.kind === "hn" ? "HN" : "GitHub"}: ${l.title}`).join("\n");
+  return `<span class="tag linked" title="${escape(titles)}">+ ${bits.join(", ")}</span>`;
 }
 function sourceTag(src) {
   return { "github-trending": "trending", "github-search": "new repo", "hn-front": "HN front", "hn-search": "HN search",
@@ -132,7 +139,7 @@ function renderItem(it) {
 
   const meta = $(".item-meta", node);
   const proj = it.project && it.project !== "general" ? `<span class="tag project">${escape(it.project)}</span>` : "";
-  meta.innerHTML = `${escape(badge(it))}<span class="tag ${it.kind}">${escape(sourceTag(it.source))}</span>${proj}`;
+  meta.innerHTML = `${escape(badge(it))}<span class="tag ${it.kind}">${escape(sourceTag(it.source))}</span>${linkedTag(it)}${proj}`;
 
   const st = $(".status-tag", node);
   st.textContent = it.status;
@@ -154,7 +161,7 @@ function renderItem(it) {
 
   $(".open", node).href = it.url;
   const disc = $(".discussion", node);
-  if (it.hn_url && it.kind === "hn") { disc.href = it.hn_url; disc.hidden = false; }
+  if (it.hn_url) { disc.href = it.hn_url; disc.hidden = false; }
   $(".star", node).classList.toggle("on", it.status === "starred");
   $(".star", node).textContent = it.status === "starred" ? "★ Starred" : "☆ Star";
   $(".dive", node).textContent = it.rundown ? "Re-dive" : "Dive: write a rundown";

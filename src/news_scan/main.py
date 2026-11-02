@@ -17,16 +17,17 @@ import requests
 
 from .config import REPORTS_DIR, Settings, load_profile, load_settings
 from .deep import gather, render_rundown, resolve_target, rundown
-from .matcher import combine, score_item
+from .matcher import Match, combine, score_item
 from .report import (Scored, entry, notify, notify_breakouts, notify_deferred, notify_failure, render_markdown,
                      scored_from_row, write_report)
 from .resident import apply_resident
 from .breakout import detect as detect_breakout
 from .sources import github_search, github_trending, hackernews
 from .sources.base import Item
+from .subject import subject_of
 from .store import (connect, count_unscored, fetch_rows, filter_new, flag_breakout, get_row, mark_notified,
                     record_scored, record_unscored, row_to_item, set_rundown, set_scores,
-                    set_status, touch_seen)
+                    set_status, siblings, touch_seen, update_verdict)
 
 log = logging.getLogger("news_scan")
 
@@ -120,6 +121,65 @@ def collect(settings: Settings, profile, only: set[str] | None = None, watch: bo
     return list(merged.values())
 
 
+# ── subjects ──────────────────────────────────────────────────────────────
+
+def subject_rows(con, it: Item) -> list:
+    """Stored rows about the same subject as `it`, excluding `it` itself."""
+    subj = subject_of(it.kind, it.fingerprint, it.url)
+    return con.execute("SELECT * FROM items WHERE subject = ? AND fingerprint != ?",
+                       (subj, it.fingerprint)).fetchall()
+
+
+def sibling_hn_ids(con, fingerprint: str) -> list[str]:
+    return [r["fingerprint"].split(":", 1)[1] for r in siblings(con, fingerprint) if r["kind"] == "hn"]
+
+
+def merged_item(it: Item, rows: list) -> Item:
+    """One Item carrying everything known about a subject, for a single
+    triage call: the repo row as the base when there is one, plus how HN
+    talked about it (titles are often the best one-line description)."""
+    members = [it] + [row_to_item(r) for r in rows]
+    base = next((m for m in members if m.kind == "github"), it)
+    merged = Item(fingerprint=base.fingerprint, kind=base.kind, source=base.source, title=base.title,
+                  url=base.url, hn_url=base.hn_url, summary=base.summary, meta=dict(base.meta),
+                  posted_at=base.posted_at)
+    notes = []
+    for m in members:
+        if m.kind == "hn":
+            notes.append(f'Discussed on Hacker News as "{m.title}" '
+                         f"({m.meta.get('points', 0)} points, {m.meta.get('comments', 0)} comments).")
+            if m.summary and m is not base:
+                notes.append(f"HN post text: {m.summary[:600]}")
+    if notes:
+        merged.summary = "\n".join(filter(None, [merged.summary, *notes]))
+    return merged
+
+
+def _with_popularity(v: Match, it: Item, settings: Settings) -> Match:
+    """The shared verdict, scored with THIS row's popularity (points vs stars)."""
+    return Match(score=combine(v.relevance, v.novelty, v.actionability, it.popularity(), settings.scoring),
+                 relevance=v.relevance, novelty=v.novelty, actionability=v.actionability,
+                 project=v.project, rationale=v.rationale, why=list(v.why))
+
+
+def score_subject(con, it: Item, settings: Settings, profile) -> Match:
+    """Triage `it`, once per subject: when stored siblings exist (the repo and
+    the HN post(s) linking to it), score the merged context and write the one
+    verdict to every row, each with its own popularity bonus. One LLM call,
+    same as scoring the item alone."""
+    rows = subject_rows(con, it)
+    target = merged_item(it, rows) if rows else it
+    v = score_item(settings.ollama, profile, target, settings.scoring)
+    m = _with_popularity(v, it, settings)
+    record_scored(con, it, m)
+    for r in rows:
+        update_verdict(con, r["fingerprint"], _with_popularity(v, row_to_item(r), settings))
+    if rows:
+        log.info("  one verdict for %d linked rows of %s", len(rows) + 1,
+                 subject_of(it.kind, it.fingerprint, it.url))
+    return m
+
+
 # ── breakouts ─────────────────────────────────────────────────────────────
 
 def flag_breakouts(con, items: list[Item], settings: Settings) -> list[str]:
@@ -162,7 +222,7 @@ def dive_breakouts(settings: Settings, profile, con, fps: list[str], cap: int) -
         it = row_to_item(r)
         log.info("breakout rundown: %s", it.title)
         try:
-            ctx = gather(it, settings)
+            ctx = gather(it, settings, sibling_hn_ids(con, fp))
             set_rundown(con, fp, rundown(settings.ollama, profile, it, ctx))
             n += 1
         except Exception as e:
@@ -178,7 +238,7 @@ def deep_pass(settings: Settings, profile, con, scored: list[Scored]) -> int:
     for s in cands:
         log.info("deep pass: %s (%d)", s.item.title, s.match.score)
         try:
-            ctx = gather(s.item, settings)
+            ctx = gather(s.item, settings, sibling_hn_ids(con, s.item.fingerprint))
             s.rundown = rundown(settings.ollama, profile, s.item, ctx)
             set_rundown(con, s.item.fingerprint, s.rundown)
         except Exception as e:
@@ -245,14 +305,13 @@ def cmd_run(args: argparse.Namespace) -> int:
         for i, it in enumerate(to_score, 1):
             log.info("[%d/%d] %s", i, len(to_score), it.title)
             try:
-                m = score_item(settings.ollama, profile, it, settings.scoring)
+                m = score_subject(con, it, settings, profile)
             except Exception as e:
                 log.warning("scoring failed for %s: %s", it.fingerprint, e)
                 failed += 1
                 record_unscored(con, it)
                 continue
             scored.append(Scored(item=it, match=m))
-            record_scored(con, it, m)
 
         dived = 0
         if scored and not args.no_deep:
@@ -357,11 +416,10 @@ def cmd_watch(args: argparse.Namespace) -> int:
             unscored = []
         for it in unscored:
             try:
-                m = score_item(settings.ollama, profile, it, settings.scoring)
+                m = score_subject(con, it, settings, profile)
             except Exception as e:
                 log.warning("watch scoring failed for %s: %s", it.fingerprint, e)
                 continue
-            record_scored(con, it, m)
         fresh = flag_breakouts(con, cands, settings)
         if fresh and llm_ok and not args.no_deep:
             dive_breakouts(settings, profile, con, fresh, settings.breakout.watch_deep_max)
@@ -392,11 +450,55 @@ def cmd_breakouts(args: argparse.Namespace) -> int:
                 if reason and int(r["relevance"]) >= settings.breakout.min_relevance:
                     n += flag_breakout(con, it.fingerprint, reason + " (backfill)", at=r["first_seen"])
             print(f"backfill: flagged {n} of {len(rows)} stored items from the last {args.backfill} days")
-        rows = fetch_rows(con, "breakout = 1", order="breakout_at DESC", limit=args.limit)
-        for r in rows:
-            s = scored_from_row(r)
+        from .report import collapse_scored
+        rows = {r["fingerprint"]: r for r in fetch_rows(con, "breakout = 1", order="breakout_at DESC", limit=args.limit)}
+        for s in collapse_scored([scored_from_row(r) for r in rows.values()]):
+            r = rows[s.item.fingerprint]
             print(f"{str(r['breakout_at'])[:16]}  {s.match.score:3d}  rel {s.match.relevance:3d}  {s.item.title[:70]}")
             print(f"{'':18}{r['breakout_reason']}  → {s.match.project}")
+    return 0
+
+
+_STATUS_RANK = {"new": 0, "read": 1, "dismissed": 2, "starred": 3}
+
+
+def cmd_relink(args: argparse.Namespace) -> int:
+    """Recompute every row's subject, then reconcile subjects with several
+    rows: carry breakout flags, rundowns and the most decided status across
+    them, and (unless --no-llm) re-triage each once with the merged context so
+    they share one verdict. Idempotent; run after changing subject rules."""
+    settings = load_settings()
+    profile = load_profile()
+    with connect() as con:
+        rows = con.execute("SELECT fingerprint, kind, url, subject FROM items").fetchall()
+        changed = [(subject_of(r["kind"], r["fingerprint"], r["url"]), r["fingerprint"]) for r in rows
+                   if subject_of(r["kind"], r["fingerprint"], r["url"]) != r["subject"]]
+        con.executemany("UPDATE items SET subject = ? WHERE fingerprint = ?", changed)
+        groups = con.execute("SELECT subject FROM items GROUP BY subject HAVING COUNT(*) > 1").fetchall()
+        print(f"subjects recomputed: {len(changed)} changed; {len(groups)} subjects have linked rows")
+        llm_ok = not args.no_llm and _ollama_up(settings.ollama.host)
+        if llm_ok:
+            _pick_model(settings, args)
+        for g in groups:
+            members = con.execute("SELECT * FROM items WHERE subject = ? ORDER BY kind = 'github' DESC, "
+                                  "score IS NULL, score DESC", (g["subject"],)).fetchall()
+            before = "/".join(str(m["score"]) if m["score"] is not None else "-" for m in members)
+            flagged = next((m for m in members if m["breakout"]), None)
+            if flagged:
+                flag_breakout(con, flagged["fingerprint"], flagged["breakout_reason"] or "linked",
+                              at=flagged["breakout_at"])
+            with_rd = next((m for m in members if m["rundown"]), None)
+            if with_rd:
+                set_rundown(con, with_rd["fingerprint"], json.loads(with_rd["rundown"]))
+            status = max((m["status"] or "new" for m in members), key=lambda x: _STATUS_RANK.get(x, 0))
+            set_status(con, members[0]["fingerprint"], status)
+            after = before
+            if llm_ok:
+                m = score_subject(con, row_to_item(members[0]), settings, profile)
+                after = "/".join(str(r["score"]) for r in con.execute(
+                    "SELECT score FROM items WHERE subject = ? ORDER BY kind = 'github' DESC", (g["subject"],)))
+                after += f"  (rel {m.relevance} → {m.project})"
+            print(f"  {g['subject']:40} {len(members)} rows  scores {before:12} → {after}")
     return 0
 
 
@@ -417,16 +519,20 @@ def cmd_rescore(args: argparse.Namespace) -> int:
         log.info("rescoring %d items", len(rows))
         scored: list[Scored] = []
         failed = 0
+        done_subjects: set[str] = set()
         for i, r in enumerate(rows, 1):
             it = row_to_item(r)
+            subj = subject_of(it.kind, it.fingerprint, it.url)
+            if subj in done_subjects:
+                continue  # its verdict was written when a sibling was scored
+            done_subjects.add(subj)
             log.info("[%d/%d] %s", i, len(rows), it.title)
             try:
-                m = score_item(settings.ollama, profile, it, settings.scoring)
+                m = score_subject(con, it, settings, profile)
             except Exception as e:
                 log.warning("scoring failed for %s: %s", it.fingerprint, e)
                 failed += 1
                 continue
-            record_scored(con, it, m)
             scored.append(Scored(item=it, match=m))
         dived = 0
         if scored and not args.no_deep:
@@ -464,7 +570,9 @@ def cmd_dive(args: argparse.Namespace) -> int:
     _apply_model_override(settings, args)
     profile = load_profile()
     it = resolve_target(args.target)
-    ctx = gather(it, settings)
+    with connect() as con:
+        hn_ids = [r["fingerprint"].split(":", 1)[1] for r in subject_rows(con, it) if r["kind"] == "hn"]
+    ctx = gather(it, settings, hn_ids)
     if args.context_only:
         print(f"# {it.title}\n{it.url}\n{it.badge()}\n\n{ctx}")
         return 0
@@ -651,6 +759,11 @@ def main(argv: list[str] | None = None) -> int:
     wt.add_argument("--no-notify", action="store_true")
     wt.add_argument("--force", action="store_true", help="run even while a scan is running")
     wt.set_defaults(func=cmd_watch)
+
+    rl = sub.add_parser("relink", help="recompute subjects; give linked rows (repo + its HN posts) one verdict")
+    rl.add_argument("--no-llm", action="store_true", help="only carry flags/rundowns/status, no re-triage")
+    rl.add_argument("--model", default="")
+    rl.set_defaults(func=cmd_relink)
 
     bo = sub.add_parser("breakouts", help="list breakouts (--backfill N to re-check the last N days)")
     bo.add_argument("--backfill", type=int, default=0)
