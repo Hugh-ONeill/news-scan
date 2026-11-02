@@ -107,7 +107,7 @@ function dayLabel(iso) {
 
 // ---- rendering ------------------------------------------------------------------
 function renderRundown(r) {
-  const sec = (title, body, cls = "") => body ? `<div class="${cls}"><h4>${title}</h4>${body}</div>` : "";
+  const sec = (title, body, cls = "") => body ? `<div class="${cls}"><h3>${title}</h3>${body}</div>` : "";
   const list = (arr, tag) => arr && arr.length ? `<${tag}>${arr.map(x => `<li>${inline(x)}</li>`).join("")}</${tag}>` : "";
   return [
     sec("What", r.what ? `<p>${inline(r.what)}</p>` : ""),
