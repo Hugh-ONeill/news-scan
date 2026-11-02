@@ -53,6 +53,19 @@ projects:
     stack: [python, sqlite, requests, ollama, systemd]
     wants: [scraping techniques, structured-output prompting, local-LLM batch scoring]
 
+  - name: personal-tools
+    summary: >
+      Self-hosted personal tooling that replaces SaaS: bookmark-triage (Firefox
+      bookmarks), yt-triage (YouTube playlists), cal-remind (calendar
+      reminders), a plain-text TODO system. Strong preference for local,
+      private, self-hosted software over any hosted service, account or
+      subscription.
+    stack: [python, sqlite, firefox, systemd]
+    wants:
+      - self-hosted replacements for cloud services (search, notes, bookmarks, media, sync)
+      - personal knowledge and browsing-history search / indexing
+      - privacy-first local tools with no account or subscription
+
   - name: claude-code-workflow
     summary: >
       Runs long autonomous Claude Code sessions daily: hooks, plugins, MCP
