@@ -209,10 +209,12 @@ def create_app() -> Flask:
         profile = load_profile()
         apply_resident(settings.ollama)
         it = row_to_item(r)
+        from .history import earlier_text
         with _connect() as con:
             hn_ids = [x["fingerprint"].split(":", 1)[1] for x in store_siblings(con, fingerprint) if x["kind"] == "hn"]
+            earlier = earlier_text(con, it)
         try:
-            ctx = gather(it, settings, hn_ids)
+            ctx = gather(it, settings, hn_ids, earlier)
             rd = rundown(settings.ollama, profile, it, ctx)
         except Exception as e:  # Ollama down, network, etc.
             log.warning("dive failed for %s: %s", fingerprint, e)

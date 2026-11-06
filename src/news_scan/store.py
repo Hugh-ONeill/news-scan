@@ -40,6 +40,26 @@ CREATE INDEX IF NOT EXISTS idx_items_score ON items(score DESC);
 CREATE INDEX IF NOT EXISTS idx_items_first_seen ON items(first_seen);
 """
 
+# Full-text index over the record (history.py): a plain FTS5 table keyed by
+# fingerprint, kept in sync by triggers. Not an external-content table on
+# purpose: items has a TEXT primary key, so its rowids are not stable across
+# a VACUUM and an external-content index would silently desync.
+FTS_SCHEMA = """
+CREATE VIRTUAL TABLE IF NOT EXISTS items_fts USING fts5(fingerprint UNINDEXED, title, summary, rundown);
+CREATE TRIGGER IF NOT EXISTS items_fts_ai AFTER INSERT ON items BEGIN
+  INSERT INTO items_fts(fingerprint, title, summary, rundown)
+  VALUES (new.fingerprint, new.title, COALESCE(new.summary, ''), COALESCE(new.rundown, ''));
+END;
+CREATE TRIGGER IF NOT EXISTS items_fts_au AFTER UPDATE OF title, summary, rundown ON items BEGIN
+  DELETE FROM items_fts WHERE fingerprint = old.fingerprint;
+  INSERT INTO items_fts(fingerprint, title, summary, rundown)
+  VALUES (new.fingerprint, new.title, COALESCE(new.summary, ''), COALESCE(new.rundown, ''));
+END;
+CREATE TRIGGER IF NOT EXISTS items_fts_ad AFTER DELETE ON items BEGIN
+  DELETE FROM items_fts WHERE fingerprint = old.fingerprint;
+END;
+"""
+
 # Columns added after the first schema. Applied to old DBs on connect().
 MIGRATIONS: list[tuple[str, str]] = [
     # Breakout lane (2026-09-18): numeric "blowing up" signal, see breakout.py.
@@ -65,9 +85,20 @@ def _apply_migrations(con: sqlite3.Connection) -> None:
         if col not in existing:
             con.execute(ddl)
     con.execute("CREATE INDEX IF NOT EXISTS idx_items_subject ON items(subject)")
+    _ensure_fts(con)
     for sql in BACKFILLS:
         con.execute(sql)
     _backfill_subjects(con)
+
+
+def _ensure_fts(con: sqlite3.Connection) -> None:
+    """Create the FTS index and fill it from the rows that predate it; after
+    that the triggers keep it current."""
+    had = con.execute("SELECT 1 FROM sqlite_master WHERE name = 'items_fts'").fetchone() is not None
+    con.executescript(FTS_SCHEMA)
+    if not had:
+        con.execute("INSERT INTO items_fts(fingerprint, title, summary, rundown) "
+                    "SELECT fingerprint, title, COALESCE(summary, ''), COALESCE(rundown, '') FROM items")
 
 
 def _backfill_subjects(con: sqlite3.Connection) -> None:

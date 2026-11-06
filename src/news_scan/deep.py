@@ -96,14 +96,17 @@ def _hn_comment_parts(hn_ids: list[str], settings: Settings) -> list[str]:
     return ["TOP HN COMMENTS:\n" + ("\n\n".join(comments) if comments else "(none)")]
 
 
-def gather(it: Item, settings: Settings, hn_ids: list[str] | tuple = ()) -> str:
+def gather(it: Item, settings: Settings, hn_ids: list[str] | tuple = (), earlier: str = "") -> str:
     """Text context for the rundown prompt. Never raises: a missing piece is
     reported inline so the model knows what it did not see.
 
     `hn_ids` are HN threads about the same subject (store.siblings): a repo's
     rundown then weighs the README against what HN said about it. An HN story
     that links into a GitHub repo is gathered from the repo (facts + README)
-    rather than by scraping GitHub's HTML page as if it were an article."""
+    rather than by scraping GitHub's HTML page as if it were an article.
+
+    `earlier` is history.earlier_text: what this scanner's own record says
+    about things with the same words, so the rundown can say what changed."""
     from .subject import repo_of_url
     parts: list[str] = []
     hn_ids = [str(x) for x in hn_ids]
@@ -111,7 +114,7 @@ def gather(it: Item, settings: Settings, hn_ids: list[str] | tuple = ()) -> str:
         parts += _repo_parts(it.title, it, settings, adopt_description=True)
         if hn_ids:
             parts += _hn_comment_parts(hn_ids, settings)
-        return "\n\n".join(parts)
+        return "\n\n".join(parts + ([earlier] if earlier else []))
 
     oid = it.fingerprint.split(":", 1)[1]
     threads = [oid] + [h for h in hn_ids if h != oid]
@@ -133,7 +136,7 @@ def gather(it: Item, settings: Settings, hn_ids: list[str] | tuple = ()) -> str:
     elif it.summary:
         parts.append("POST TEXT:\n" + it.summary)
     parts += _hn_comment_parts(threads, settings)
-    return "\n\n".join(parts)
+    return "\n\n".join(parts + ([earlier] if earlier else []))
 
 
 SYSTEM = """You write short, honest rundowns of a GitHub repository or a Hacker
@@ -151,8 +154,15 @@ Respond with STRICT JSON only, no prose, no markdown fences:
   "fit": "2-3 sentences: which of the reader's named projects (if any) it helps, and how, or why it does not",
   "how_to_use": ["concrete step or command the reader would run first", "..."],
   "caveats": ["overstated claim, gap, risk, or contradiction from comments", "..."],
+  "since_last_time": "1-2 sentences, ONLY when an entry under EARLIER IN THIS SCANNER'S OWN RECORD has a direct connection (a previous version of the same thing, an earlier stage of the same story): what the record said then and what is different now; otherwise an empty string",
   "verdict": "one line: try it / skim it / skip it, and why"
-}"""
+}
+
+EARLIER IN THIS SCANNER'S OWN RECORD, when present, lists candidates found by
+word overlap. Use at most two, and only with a direct connection; a shared
+company, person or broad topic such as "local LLMs" is not one. Those entries
+are what this scanner wrote before, not independent confirmation of anything
+in the material."""
 
 
 USER_TMPL = """PROFILE:
@@ -196,7 +206,7 @@ def rundown(cfg: OllamaConfig, profile: Profile, it: Item, context: str) -> dict
     except json.JSONDecodeError as e:
         log.warning("rundown JSON parse failed for %s: %s", it.fingerprint, e)
         return {"what": "(unparseable model response)", "verdict": ""}
-    out = {k: str(data.get(k) or "").strip() for k in ("what", "maturity", "fit", "verdict")}
+    out = {k: str(data.get(k) or "").strip() for k in ("what", "maturity", "fit", "since_last_time", "verdict")}
     for k in ("how_to_use", "caveats"):
         out[k] = [str(x).strip() for x in (data.get(k) or []) if str(x).strip()][:6]
     return out
@@ -215,6 +225,8 @@ def render_rundown(r: dict) -> list[str]:
         lines += ["**How to use:**", ""] + [f"{i}. {s}" for i, s in enumerate(r["how_to_use"], 1)] + [""]
     if r.get("caveats"):
         lines += ["**Caveats:**", ""] + [f"- {s}" for s in r["caveats"]] + [""]
+    if r.get("since_last_time"):
+        lines += [f"**Since last time:** {r['since_last_time']}", ""]
     if r.get("verdict"):
         lines += [f"**Verdict:** {r['verdict']}", ""]
     return lines

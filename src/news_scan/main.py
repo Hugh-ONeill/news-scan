@@ -17,6 +17,7 @@ import requests
 
 from .config import REPORTS_DIR, Settings, load_profile, load_settings
 from .deep import gather, render_rundown, resolve_target, rundown
+from .history import earlier_text, related
 from .matcher import Match, combine, score_item
 from .report import (Scored, entry, notify, notify_breakouts, notify_deferred, notify_failure, render_markdown,
                      scored_from_row, write_report)
@@ -222,7 +223,7 @@ def dive_breakouts(settings: Settings, profile, con, fps: list[str], cap: int) -
         it = row_to_item(r)
         log.info("breakout rundown: %s", it.title)
         try:
-            ctx = gather(it, settings, sibling_hn_ids(con, fp))
+            ctx = gather(it, settings, sibling_hn_ids(con, fp), earlier_text(con, it))
             set_rundown(con, fp, rundown(settings.ollama, profile, it, ctx))
             n += 1
         except Exception as e:
@@ -238,7 +239,7 @@ def deep_pass(settings: Settings, profile, con, scored: list[Scored]) -> int:
     for s in cands:
         log.info("deep pass: %s (%d)", s.item.title, s.match.score)
         try:
-            ctx = gather(s.item, settings, sibling_hn_ids(con, s.item.fingerprint))
+            ctx = gather(s.item, settings, sibling_hn_ids(con, s.item.fingerprint), earlier_text(con, s.item))
             s.rundown = rundown(settings.ollama, profile, s.item, ctx)
             set_rundown(con, s.item.fingerprint, s.rundown)
         except Exception as e:
@@ -572,7 +573,8 @@ def cmd_dive(args: argparse.Namespace) -> int:
     it = resolve_target(args.target)
     with connect() as con:
         hn_ids = [r["fingerprint"].split(":", 1)[1] for r in subject_rows(con, it) if r["kind"] == "hn"]
-    ctx = gather(it, settings, hn_ids)
+        earlier = earlier_text(con, it)
+    ctx = gather(it, settings, hn_ids, earlier)
     if args.context_only:
         print(f"# {it.title}\n{it.url}\n{it.badge()}\n\n{ctx}")
         return 0
@@ -595,6 +597,22 @@ def cmd_dive(args: argparse.Namespace) -> int:
         path = d / f"{date.today().isoformat()}-{slug}.md"
         path.write_text(text)
         print(f"Saved: {path}")
+    return 0
+
+
+def cmd_history(args: argparse.Namespace) -> int:
+    """What the record holds about a title (or a stored item): the rows a
+    rundown would be shown under EARLIER IN THIS SCANNER'S OWN RECORD."""
+    with connect() as con:
+        r = _row_for(con, args.ref)
+        it = row_to_item(r) if r is not None else Item(fingerprint="q:", kind="hn", source="cli",
+                                                          title=args.ref, url="")
+        rows = related(con, it, n=args.limit)
+        print(f"query: {it.title!r}\n")
+        for x in rows:
+            print(f"{str(x['first_seen'])[:10]}  {x['score']:3d}  {x['project'] or 'general':20}  {x['title'][:70]}")
+        if not rows:
+            print("(nothing in the record shares a word with it)")
     return 0
 
 
@@ -737,6 +755,10 @@ def main(argv: list[str] | None = None) -> int:
     dv.add_argument("--model", default="", help="override the Ollama model for this invocation")
     dv.set_defaults(func=cmd_dive)
 
+    hs = sub.add_parser("history", help="earlier record entries that share words with a title or stored item")
+    hs.add_argument("ref", help="fingerprint, title substring of a stored item, or free text")
+    hs.add_argument("--limit", type=int, default=5)
+    hs.set_defaults(func=cmd_history)
     ls = sub.add_parser("list", help="stored items above a score")
     ls.add_argument("--min-score", type=int, default=None)
     ls.add_argument("--project", default="")
