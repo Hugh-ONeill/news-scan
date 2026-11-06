@@ -166,6 +166,7 @@ main { padding: 20px 24px 60px; }
 }
 .item-meta .tag.github { color: var(--subtext); }
 .item-meta .tag.hn { color: var(--peach); border-color: color-mix(in srgb, var(--peach) 45%, transparent); }
+.item-meta .tag.reddit { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 45%, transparent); }
 .item-meta .tag.project { color: var(--accent); border-color: var(--accent); }
 
 .score {

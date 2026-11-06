@@ -98,6 +98,17 @@ sources:
   hn_rising_min_points: 40
   # Narrow repo search, so an hours-old climber isn't crowded out by week-old giants.
   github_recent_days: 3
+  # Reddit (2026-11-06): the hot listing of each subreddit through its Atom
+  # feed, the one no-key Reddit endpoint that answers from here (JSON and
+  # old.reddit HTML both sit behind a login wall). The feed has no scores, so
+  # the hot listing is the filter and a Reddit item earns no popularity bonus
+  # and cannot be a breakout. Value: the discussion thread and a second
+  # signal; JEV reached r/LocalLLaMA ~18 h after HN, so not earliness. Each
+  # new post costs one triage call; keep the list short.
+  reddit: true
+  reddit_subreddits: [LocalLLaMA, selfhosted, hyprland, unixporn, neovim, ClaudeAI, godot, pokemonshowdown]
+  reddit_sort: hot          # hot | new | top | rising
+  reddit_limit: 25
 
 # "Discuss" (dashboard button / `news-scan discuss`): opens a terminal window
 # with a conversation seeded by a briefing file (reports/discuss/<date>-<slug>.md)

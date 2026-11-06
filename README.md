@@ -1,8 +1,9 @@
 # news-scan
 
-Daily scan of GitHub trending, newly-starred GitHub repos, and Hacker News,
-scored against a personal interests profile by a local Ollama model. Sibling
-of `job-scan`, and runs right after it so the same Gemma is already warm.
+Daily scan of GitHub trending, newly-starred GitHub repos, Hacker News and a
+few subreddits, scored against a personal interests profile by a local Ollama
+model. Sibling of `job-scan`, and runs right after it so the same Gemma is
+already warm.
 
 ```
 config/profile.yaml   what you care about — projects, topics, already-have, avoid
@@ -22,6 +23,7 @@ data/seen.db          every item seen, its sub-scores, rundown, status
 .venv/bin/news-scan dive owner/repo     # full rundown of any repo / HN story
 .venv/bin/news-scan dive 49613348 --save
 .venv/bin/news-scan list [--project crystal-battle] [--min-score 75]
+.venv/bin/news-scan history "Qwen 4"   # what the record already holds about it
 .venv/bin/news-scan show <title substring>
 .venv/bin/news-scan mark <title substring> starred
 ```
@@ -66,6 +68,41 @@ runs.
 .venv/bin/news-scan breakouts             # list flagged breakouts
 .venv/bin/news-scan breakouts --backfill 7
 ```
+
+## The report
+
+Breakouts first, then a top block of `top_n` entries with at most
+`top_per_project` from any one project (727 of the first 1,126 items ever
+scored >= 60 were claude-code-workflow, so a flat top 10 was that project's
+top 10), then everything else above cutoff, then the rest collapsed.
+
+Two passes borrowed from [Horizon](https://github.com/Thysrael/Horizon)
+(2026-11-06):
+
+- **Topic dedup.** One model call per run over the items above cutoff names
+  the ones that report the identical event (a release posted as a blog
+  post, a paper and a repo). They fold under the best-scored one, in the
+  report ("Same story:" lines) and on the dashboard ("= same story" tag).
+  Same product, different event is not a duplicate; when unsure, separate.
+  No score changes, nothing is deleted (`dup_of` column).
+- **The record as context.** An FTS5 index over every stored title, summary
+  and rundown (`items_fts`, kept current by triggers). A rundown is shown the
+  three earlier entries that share words with the item, told they are
+  candidates found by word overlap, and asked for a "Since last time" line
+  only when one has a direct connection: a previous version of the same
+  thing, an earlier stage of the same story. `news-scan history <text>`
+  shows what a rundown would be shown.
+
+## Reddit
+
+The hot listing of each subreddit in `reddit_subreddits`, through Reddit's
+Atom feed: the one no-key endpoint that answers from here (the JSON and
+old.reddit HTML both sit behind a login wall). The feed carries no score, so
+a Reddit item earns no popularity bonus and cannot be a breakout; the hot
+listing is the filter. A post that links a repo joins that repo's subject.
+Unauthenticated feeds are rate-limited hard (one request a minute was seen
+after a burst), so requests are spaced out and a run with eight subreddits
+and a few thread feeds can spend ten minutes waiting; keep the list short.
 
 ## Subjects: one verdict per thing
 

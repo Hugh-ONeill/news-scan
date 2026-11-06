@@ -31,6 +31,8 @@ def detect(it: Item, cfg: BreakoutConfig, now: datetime | None = None) -> str | 
     no LLM, so the intraday watch can run it on everything it fetches."""
     now = now or datetime.now(timezone.utc)
     m = it.meta or {}
+    if it.kind == "reddit":
+        return None  # the feed carries no score or velocity to judge by
     if it.kind == "hn":
         pts = int(m.get("points") or 0)
         age = _age_h(m.get("created_at") or it.posted_at, now)

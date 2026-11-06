@@ -15,12 +15,12 @@ UA = "Mozilla/5.0 (X11; Linux x86_64) news-scan/0.1 (personal daily scanner)"
 
 @dataclass
 class Item:
-    fingerprint: str          # "gh:owner/name" | "hn:<objectID>"
-    kind: str                 # "github" | "hn"
-    source: str               # github-trending | github-search | hn-front | hn-search
+    fingerprint: str          # "gh:owner/name" | "hn:<objectID>" | "rd:<post id>"
+    kind: str                 # "github" | "hn" | "reddit"
+    source: str               # github-trending | github-search | hn-front | hn-search | reddit-<sub>
     title: str
     url: str                  # canonical link: repo page, or the story's article
-    hn_url: str = ""          # HN discussion link, if any
+    hn_url: str = ""          # discussion link, if any (the HN thread, or the Reddit thread)
     summary: str = ""         # repo description / story text
     meta: dict = field(default_factory=dict)
     posted_at: str = ""       # ISO-8601 if known

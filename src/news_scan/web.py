@@ -101,7 +101,7 @@ def _collapse_subjects(out: list[dict]) -> list[dict]:
                     for key in ("points", "comments"):
                         if isinstance(om.get(key), int):
                             m[key] = max(int(m.get(key) or 0), om[key])
-                else:
+                elif o["kind"] == "github":
                     for key in ("stars", "stars_today"):
                         if isinstance(om.get(key), int):
                             m[key] = max(int(m.get(key) or 0), om[key])
@@ -173,7 +173,7 @@ def create_app() -> Flask:
         if project:
             where.append("COALESCE(project, 'general') = ?")
             params.append(project)
-        if kind in ("github", "hn"):
+        if kind in ("github", "hn", "reddit"):
             where.append("kind = ?")
             params.append(kind)
         sql = (f"SELECT * FROM items WHERE {' AND '.join(where)} "

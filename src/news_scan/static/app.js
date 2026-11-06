@@ -100,6 +100,7 @@ function sameStoryTag(it) {
   return `<span class="tag same" title="${escape(titles)}">= same story${n > 1 ? ` ×${n}` : ""}</span>`;
 }
 function sourceTag(src) {
+  if (src && src.startsWith("reddit-")) return "r/" + src.slice(7);
   return { "github-trending": "trending", "github-search": "new repo", "hn-front": "HN front", "hn-search": "HN search",
            "hn-top24": "HN top 24h", "hn-rising": "HN rising", "dive": "dive" }[src] || src;
 }

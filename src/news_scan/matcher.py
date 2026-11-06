@@ -104,6 +104,10 @@ def _signals(it: Item) -> str:
             parts.append(f"license {m['license']}")
         if m.get("topics"):
             parts.append("topics: " + ", ".join(map(str, m["topics"])))
+    elif it.kind == "reddit":
+        parts.append(f"on r/{m.get('subreddit', '?')}'s {m.get('sort', 'hot')} listing (no score in the feed)")
+        if m.get("domain") and not m.get("self_post"):
+            parts.append(f"links to {m['domain']}")
     else:
         parts.append(f"{m.get('points', 0)} points, {m.get('comments', 0)} comments")
         if m.get("domain"):
@@ -154,7 +158,7 @@ def _description(it: Item) -> str:
 def score_item(cfg: OllamaConfig, profile: Profile, it: Item, scoring: ScoringConfig) -> Match:
     user = USER_TMPL.format(
         profile=trim(profile.render(), 7000),
-        kind="GitHub repository" if it.kind == "github" else "Hacker News story",
+        kind={"github": "GitHub repository", "reddit": "Reddit post"}.get(it.kind, "Hacker News story"),
         source=it.source,
         title=it.title,
         url=it.url,

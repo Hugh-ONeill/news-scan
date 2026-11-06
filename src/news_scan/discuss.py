@@ -37,6 +37,8 @@ def briefing_markdown(d: dict, profile: Profile) -> str:
     lines = [f"# {it.title}", "", f"- Link: {it.url}"]
     if it.hn_url and it.kind == "hn":
         lines.append(f"- HN discussion: {it.hn_url}")
+    elif it.hn_url and it.kind == "reddit":
+        lines.append(f"- Reddit thread: {it.hn_url}")
     if it.badge():
         lines.append(f"- Signals: {it.badge()}")
     lines.append(f"- Found by news-scan via {it.source} on {str(d.get('first_seen') or '')[:10]}; id `{it.fingerprint}`")

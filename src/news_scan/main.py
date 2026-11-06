@@ -24,7 +24,7 @@ from .report import (Scored, entry, notify, notify_breakouts, notify_deferred, n
                      scored_from_row, write_report)
 from .resident import apply_resident
 from .breakout import detect as detect_breakout
-from .sources import github_search, github_trending, hackernews
+from .sources import github_search, github_trending, hackernews, reddit
 from .sources.base import Item
 from .subject import subject_of
 from .store import (connect, count_unscored, fetch_rows, filter_new, flag_breakout, get_row, mark_notified,
@@ -109,6 +109,8 @@ def collect(settings: Settings, profile, only: set[str] | None = None, watch: bo
     if s.hn_search and on("hn") and not watch:
         queries = s.hn_queries or profile.topics
         items += hackernews.search(queries, s.hn_search_hours, s.hn_search_min_points, s.hn_search_max_per_query)
+    if s.reddit and on("reddit") and not watch:
+        items += reddit.fetch(s.reddit_subreddits, s.reddit_sort, s.reddit_limit)
     merged: dict[str, Item] = {}
     for it in items:
         if it.fingerprint not in merged:
@@ -152,6 +154,10 @@ def merged_item(it: Item, rows: list) -> Item:
                          f"({m.meta.get('points', 0)} points, {m.meta.get('comments', 0)} comments).")
             if m.summary and m is not base:
                 notes.append(f"HN post text: {m.summary[:600]}")
+        elif m.kind == "reddit":
+            notes.append(f'Posted on r/{m.meta.get("subreddit", "?")} as "{m.title}".')
+            if m.summary and m is not base:
+                notes.append(f"Reddit post text: {m.summary[:600]}")
     if notes:
         merged.summary = "\n".join(filter(None, [merged.summary, *notes]))
     return merged

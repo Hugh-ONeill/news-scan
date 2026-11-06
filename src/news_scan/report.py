@@ -48,7 +48,7 @@ def collapse_scored(scored: list[Scored]) -> list[Scored]:
                 for k in ("points", "comments"):
                     if isinstance(om.get(k), int):
                         km[k] = max(int(km.get(k) or 0), om[k])
-            else:
+            elif o.item.kind == "github":
                 for k in ("stars", "stars_today"):
                     if isinstance(om.get(k), int):
                         km[k] = max(int(km.get(k) or 0), om[k])
@@ -93,7 +93,13 @@ def pick_top(ranked: list[Scored], top_n: int, per_project: int) -> tuple[list[S
     return top, rest
 
 
+def discussion_label(it: Item) -> str:
+    return f"r/{it.meta.get('subreddit', '?')} thread" if it.kind == "reddit" else "HN discussion"
+
+
 def _source_tag(it: Item) -> str:
+    if it.source.startswith("reddit-"):
+        return "r/" + it.source[len("reddit-"):]
     return {
         "github-trending": "GH trending", "github-search": "GH new",
         "hn-front": "HN front", "hn-search": "HN search", "dive": "dive",
@@ -110,13 +116,13 @@ def entry(s: Scored, compact: bool = False) -> list[str]:
     if m.project and m.project != "general":
         meta_bits.append(f"→ {m.project}")
     if it.hn_url:
-        meta_bits.append(f"[HN discussion]({it.hn_url})")
+        meta_bits.append(f"[{discussion_label(it)}]({it.hn_url})")
     meta = " · ".join(b for b in meta_bits if b)
     body = [head, "", f"*{meta}*", ""]
     for a in s.also:
         a_bits = [_source_tag(a.item), a.item.badge()]
         if a.item.hn_url and a.item.hn_url != it.hn_url:
-            a_bits.append(f"[HN discussion]({a.item.hn_url})")
+            a_bits.append(f"[{discussion_label(a.item)}]({a.item.hn_url})")
         body += [f"*Same story:* [{a.item.title}]({a.item.url}) · " + " · ".join(b for b in a_bits if b)]
     if s.also:
         body.append("")

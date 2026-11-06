@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 
 from .config import OllamaConfig, Profile, Settings
 from .matcher import _JSON_OBJ, post_with_retry
-from .sources import github_api, hackernews
+from .sources import github_api, hackernews, reddit
 from .sources.base import Item, get, html_to_text, trim
 
 log = logging.getLogger(__name__)
@@ -96,6 +96,33 @@ def _hn_comment_parts(hn_ids: list[str], settings: Settings) -> list[str]:
     return ["TOP HN COMMENTS:\n" + ("\n\n".join(comments) if comments else "(none)")]
 
 
+def _reddit_parts(it: Item, settings: Settings, hn_ids: list[str]) -> list[str]:
+    """A Reddit post: its text, what it links (a repo's facts + README, or
+    the page), the thread's comments, and any HN threads about the subject."""
+    from .subject import repo_of_url
+    parts: list[str] = []
+    if it.summary:
+        parts.append("POST TEXT:\n" + it.summary)
+    repo = repo_of_url(it.url or "")
+    if repo:
+        parts += _repo_parts(repo, it, settings, adopt_description=False)
+    elif it.url and not it.meta.get("self_post"):
+        try:
+            resp = get(it.url, timeout=20)
+            ctype = resp.headers.get("content-type", "")
+            if "html" in ctype or "text" in ctype:
+                parts.append("LINKED PAGE:\n" + trim(html_to_text(resp.text), settings.deep_article_chars))
+            else:
+                parts.append(f"LINKED PAGE: not fetched (content-type {ctype})")
+        except Exception as e:
+            parts.append(f"LINKED PAGE: not fetched ({e})")
+    comments = reddit.top_comments(it.hn_url, settings.deep_comments)
+    parts.append(f"TOP COMMENTS (r/{it.meta.get('subreddit', '?')}):\n" + ("\n\n".join(comments) if comments else "(none)"))
+    if hn_ids:
+        parts += _hn_comment_parts(hn_ids, settings)
+    return parts
+
+
 def gather(it: Item, settings: Settings, hn_ids: list[str] | tuple = (), earlier: str = "") -> str:
     """Text context for the rundown prompt. Never raises: a missing piece is
     reported inline so the model knows what it did not see.
@@ -116,6 +143,8 @@ def gather(it: Item, settings: Settings, hn_ids: list[str] | tuple = (), earlier
             parts += _hn_comment_parts(hn_ids, settings)
         return "\n\n".join(parts + ([earlier] if earlier else []))
 
+    if it.kind == "reddit":
+        return "\n\n".join(_reddit_parts(it, settings, hn_ids) + ([earlier] if earlier else []))
     oid = it.fingerprint.split(":", 1)[1]
     threads = [oid] + [h for h in hn_ids if h != oid]
     repo = repo_of_url(it.url or "")
