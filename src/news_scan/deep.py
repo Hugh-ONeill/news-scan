@@ -145,7 +145,10 @@ given the real content (README, or article plus top comments) and some facts.
 Be concrete and skeptical: name what it actually does, not what the marketing
 says; call out overstated claims, single-maintainer risk, staleness, licences
 that matter, and anything the comments contradict. Say plainly when there is
-no fit. Never invent facts that are not in the material.
+no fit. Never invent facts that are not in the material. Distinguish an
+announced plan or a vendor claim from a shipped capability or an independently
+measured result. Engagement counts (points, stars, comments) are not evidence
+of consensus or correctness.
 
 Respond with STRICT JSON only, no prose, no markdown fences:
 {
