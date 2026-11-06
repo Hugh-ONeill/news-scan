@@ -92,6 +92,13 @@ function linkedTag(it) {
   const titles = it.linked.map(l => `${l.kind === "hn" ? "HN" : "GitHub"}: ${l.title}`).join("\n");
   return `<span class="tag linked" title="${escape(titles)}">+ ${bits.join(", ")}</span>`;
 }
+// dedup.py: other rows reporting the same event fold under this entry.
+function sameStoryTag(it) {
+  if (!it.same_story || !it.same_story.length) return "";
+  const titles = it.same_story.map(l => `${sourceTag(l.source)}: ${l.title}`).join("\n");
+  const n = it.same_story.length;
+  return `<span class="tag same" title="${escape(titles)}">= same story${n > 1 ? ` ×${n}` : ""}</span>`;
+}
 function sourceTag(src) {
   return { "github-trending": "trending", "github-search": "new repo", "hn-front": "HN front", "hn-search": "HN search",
            "hn-top24": "HN top 24h", "hn-rising": "HN rising", "dive": "dive" }[src] || src;
@@ -139,7 +146,7 @@ function renderItem(it) {
 
   const meta = $(".item-meta", node);
   const proj = it.project && it.project !== "general" ? `<span class="tag project">${escape(it.project)}</span>` : "";
-  meta.innerHTML = `${escape(badge(it))}<span class="tag ${it.kind}">${escape(sourceTag(it.source))}</span>${linkedTag(it)}${proj}`;
+  meta.innerHTML = `${escape(badge(it))}<span class="tag ${it.kind}">${escape(sourceTag(it.source))}</span>${linkedTag(it)}${sameStoryTag(it)}${proj}`;
 
   const st = $(".status-tag", node);
   st.textContent = it.status;

@@ -5,7 +5,7 @@ import json
 import shutil
 import sqlite3
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 
 from .config import REPORTS_DIR, Settings
@@ -21,6 +21,8 @@ class Scored:
     rundown: dict | None = None
     unscored: bool = False
     breakout_reason: str = ""
+    dup_of: str = ""                 # fingerprint of the entry this one folds into (dedup.py)
+    also: list = field(default_factory=list)   # Scored folded into this one
 
 
 def _rank(s: Scored) -> tuple:
@@ -54,6 +56,22 @@ def collapse_scored(scored: list[Scored]) -> list[Scored]:
             keep.rundown = keep.rundown or o.rundown
             keep.breakout_reason = keep.breakout_reason or o.breakout_reason
         out.append(keep)
+    return fold_duplicates(out)
+
+
+def fold_duplicates(entries: list[Scored]) -> list[Scored]:
+    """An entry whose dup_of names another entry in the list folds under it
+    (listed in its `also`); one whose primary is absent stands on its own."""
+    by_fp = {e.item.fingerprint: e for e in entries}
+    out: list[Scored] = []
+    for e in entries:
+        primary = by_fp.get(e.dup_of) if e.dup_of else None
+        if primary is not None and primary is not e:
+            primary.also.append(e)
+            primary.rundown = primary.rundown or e.rundown
+            primary.breakout_reason = primary.breakout_reason or e.breakout_reason
+        else:
+            out.append(e)
     return out
 
 
@@ -95,6 +113,13 @@ def entry(s: Scored, compact: bool = False) -> list[str]:
         meta_bits.append(f"[HN discussion]({it.hn_url})")
     meta = " · ".join(b for b in meta_bits if b)
     body = [head, "", f"*{meta}*", ""]
+    for a in s.also:
+        a_bits = [_source_tag(a.item), a.item.badge()]
+        if a.item.hn_url and a.item.hn_url != it.hn_url:
+            a_bits.append(f"[HN discussion]({a.item.hn_url})")
+        body += [f"*Same story:* [{a.item.title}]({a.item.url}) · " + " · ".join(b for b in a_bits if b)]
+    if s.also:
+        body.append("")
     if it.summary and it.kind == "github":
         body += [f"{it.summary}", ""]
     if m.rationale:
@@ -238,4 +263,6 @@ def scored_from_row(r: sqlite3.Row) -> Scored:
               project=r["project"] or "general", rationale=r["rationale"] or "", why=why)
     keys = r.keys()
     reason = (r["breakout_reason"] or "") if "breakout" in keys and r["breakout"] else ""
-    return Scored(item=row_to_item(r), match=m, rundown=rd, unscored=r["score"] is None, breakout_reason=reason)
+    dup_of = (r["dup_of"] or "") if "dup_of" in keys else ""
+    return Scored(item=row_to_item(r), match=m, rundown=rd, unscored=r["score"] is None, breakout_reason=reason,
+                  dup_of=dup_of)

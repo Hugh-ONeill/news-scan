@@ -115,6 +115,10 @@ class Settings:
     # Seats in the top block any one project may take; the overflow goes to
     # "Also above cutoff". 0 = no cap.
     top_per_project: int = 4
+    # One LLM call per run that folds items reporting the identical event
+    # into the best-scored one (dedup.py); over at most this many keepers.
+    topic_dedup: bool = True
+    topic_dedup_max: int = 40
     notify_urgency: str = "normal"
     max_score_per_run: int = 120
     deep_min_score: int = 72
@@ -228,6 +232,8 @@ def load_settings() -> Settings:
         min_score=int(raw.get("min_score", 60)),
         top_n=int(raw.get("top_n", 10)),
         top_per_project=int(raw.get("top_per_project", 4)),
+        topic_dedup=bool(raw.get("topic_dedup", True)),
+        topic_dedup_max=int(raw.get("topic_dedup_max", 40)),
         notify_urgency=str(raw.get("notify_urgency", "normal")),
         max_score_per_run=int(raw.get("max_score_per_run", 120)),
         deep_min_score=int(raw.get("deep_min_score", 75)),

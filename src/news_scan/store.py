@@ -69,6 +69,9 @@ MIGRATIONS: list[tuple[str, str]] = [
     # Cross-source subject key (2026-09-18): gh:owner/repo for a repo and any
     # HN story linking to it, else the fingerprint. See subject.py.
     ("subject",         "ALTER TABLE items ADD COLUMN subject TEXT"),
+    # Topic dedup (2026-11-06): the primary row's fingerprint when this row
+    # reports the same event as a better-scored one. See dedup.py.
+    ("dup_of",          "ALTER TABLE items ADD COLUMN dup_of TEXT"),
 ]
 
 # Idempotent data fixes, run on EVERY connect (never tied to column creation).

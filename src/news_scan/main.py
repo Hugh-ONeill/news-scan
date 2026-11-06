@@ -18,6 +18,7 @@ import requests
 from .config import REPORTS_DIR, Settings, load_profile, load_settings
 from .deep import gather, render_rundown, resolve_target, rundown
 from .history import earlier_text, related
+from . import dedup
 from .matcher import Match, combine, score_item
 from .report import (Scored, entry, notify, notify_breakouts, notify_deferred, notify_failure, render_markdown,
                      scored_from_row, write_report)
@@ -233,13 +234,25 @@ def dive_breakouts(settings: Settings, profile, con, fps: list[str], cap: int) -
 
 # ── deep pass ─────────────────────────────────────────────────────────────
 
+def _thread_ids(con, s: Scored) -> list[str]:
+    """HN threads about this entry: its subject siblings plus the HN rows
+    that dedup folded under it (another post about the same event)."""
+    ids = sibling_hn_ids(con, s.item.fingerprint)
+    for a in s.also:
+        if a.item.kind == "hn":
+            ids.append(a.item.fingerprint.split(":", 1)[1])
+        ids += sibling_hn_ids(con, a.item.fingerprint)
+    return list(dict.fromkeys(ids))
+
+
 def deep_pass(settings: Settings, profile, con, scored: list[Scored]) -> int:
-    cands = sorted((s for s in scored if s.match.score >= settings.deep_min_score),
+    # Folded duplicates do not get their own rundown; the primary's covers them.
+    cands = sorted((s for s in scored if s.match.score >= settings.deep_min_score and not s.dup_of),
                    key=lambda s: -s.match.score)[: settings.deep_max_per_run]
     for s in cands:
         log.info("deep pass: %s (%d)", s.item.title, s.match.score)
         try:
-            ctx = gather(s.item, settings, sibling_hn_ids(con, s.item.fingerprint), earlier_text(con, s.item))
+            ctx = gather(s.item, settings, _thread_ids(con, s), earlier_text(con, s.item))
             s.rundown = rundown(settings.ollama, profile, s.item, ctx)
             set_rundown(con, s.item.fingerprint, s.rundown)
         except Exception as e:
@@ -314,6 +327,10 @@ def cmd_run(args: argparse.Namespace) -> int:
                 continue
             scored.append(Scored(item=it, match=m))
 
+        if scored and settings.topic_dedup:
+            folded = dedup.run(settings.ollama, con, scored, settings.min_score, settings.topic_dedup_max)
+            if folded:
+                log.info("dedup: %d item(s) fold under another entry about the same event", folded)
         dived = 0
         if scored and not args.no_deep:
             dived = deep_pass(settings, profile, con, scored)
@@ -535,6 +552,8 @@ def cmd_rescore(args: argparse.Namespace) -> int:
                 failed += 1
                 continue
             scored.append(Scored(item=it, match=m))
+        if scored and settings.topic_dedup:
+            dedup.run(settings.ollama, con, scored, settings.min_score, settings.topic_dedup_max)
         dived = 0
         if scored and not args.no_deep:
             dived = deep_pass(settings, profile, con, scored)

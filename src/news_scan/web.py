@@ -79,8 +79,18 @@ def _collapse_subjects(out: list[dict]) -> list[dict]:
                                  linked_keys):
                 everyone.setdefault(r["subject"], []).append(_row_to_dict(r))
     result = []
+    # dedup.py: a row whose primary is in this result folds under it.
+    present = {groups[k][0]["fingerprint"]: k for k in order}
     for k in order:
         rep = groups[k][0]  # rows arrive ranked; first is the best of the subject
+        if rep.get("dup_of") and rep["dup_of"] in present and present[rep["dup_of"]] != k:
+            prim = groups[present[rep["dup_of"]]][0]
+            prim.setdefault("same_story", []).append(
+                {"fingerprint": rep["fingerprint"], "kind": rep["kind"], "source": rep["source"],
+                 "title": rep["title"], "url": rep["url"], "hn_url": rep.get("hn_url") or "",
+                 "score": rep.get("score")})
+            prim["rundown"] = prim.get("rundown") or rep.get("rundown")
+            continue
         others = [o for o in everyone.get(k, []) if o["fingerprint"] != rep["fingerprint"]]
         if others:
             m = rep["meta"]

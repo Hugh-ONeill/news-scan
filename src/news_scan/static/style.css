@@ -276,5 +276,6 @@ main { padding: 20px 24px 60px; }
 .item-meta .tag.breakout { color: var(--breakout); border-color: var(--breakout); }
 .detail .breakout-line { margin: 0 0 8px; color: var(--breakout); font-weight: 600; }
 .item-meta .tag.linked { color: var(--good); border-color: var(--good); cursor: help; }
+.item-meta .tag.same { color: var(--subtext); border-style: dashed; cursor: help; }
 
 input[type="checkbox"] { accent-color: var(--accent); }

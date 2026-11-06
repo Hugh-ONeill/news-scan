@@ -34,6 +34,14 @@ top_n: 10
 # top 10 and the desktop, godot and showdown items never reach the top block.
 # 0 = no cap.
 top_per_project: 4
+# Topic dedup (2026-11-06, Horizon's rule set): one LLM call per run over the
+# items above cutoff, best first, naming the ones that report the IDENTICAL
+# event (a release posted as a blog post, a paper and a repo). The others fold
+# under the best-scored one in the report and on the dashboard; no score
+# changes and nothing is deleted. Subject linking (a repo + the HN posts that
+# link to it) still happens first and does not need the model.
+topic_dedup: true
+topic_dedup_max: 40
 notify_urgency: normal
 # Hard cap on items triaged per run (first-run backlog protection).
 max_score_per_run: 120
