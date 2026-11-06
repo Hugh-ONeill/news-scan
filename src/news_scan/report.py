@@ -57,6 +57,24 @@ def collapse_scored(scored: list[Scored]) -> list[Scored]:
     return out
 
 
+def pick_top(ranked: list[Scored], top_n: int, per_project: int) -> tuple[list[Scored], list[Scored]]:
+    """The top block: best first, but no project takes more than `per_project`
+    seats, so a busy project's fifth item yields to another project's first.
+    Everything not seated stays in rank order for the "also" list. Breakouts
+    are not in `ranked`; they have their own section."""
+    top: list[Scored] = []
+    rest: list[Scored] = []
+    seats: dict[str, int] = {}
+    for s in ranked:
+        proj = s.match.project or "general"
+        if len(top) < top_n and (per_project <= 0 or seats.get(proj, 0) < per_project):
+            top.append(s)
+            seats[proj] = seats.get(proj, 0) + 1
+        else:
+            rest.append(s)
+    return top, rest
+
+
 def _source_tag(it: Item) -> str:
     return {
         "github-trending": "GH trending", "github-search": "GH new",
@@ -125,8 +143,7 @@ def render_markdown(scored: list[Scored], settings: Settings, deferred: int = 0,
               if subject_of(s.item.kind, s.item.fingerprint, s.item.url) not in bo_subjects]
 
     above = sorted((s for s in scored if s.match.score >= settings.min_score), key=_rank)
-    top = above[: settings.top_n]
-    rest = above[settings.top_n:]
+    top, rest = pick_top(above, settings.top_n, settings.top_per_project)
     below = sorted((s for s in scored if s.match.score < settings.min_score), key=_rank)
     dived = sum(1 for s in scored if s.rundown)
 

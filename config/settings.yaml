@@ -27,6 +27,13 @@ ollama:
 min_score: 60
 # Highlighted at the top of the report and in notify-send.
 top_n: 10
+# Seats in that top block any one project may take; the overflow drops to
+# "Also above cutoff" (which is the whole cutoff list, so nothing is lost).
+# Added 2026-11-06 after Horizon's category caps: 727 of the 1,126 items ever
+# scored >= 60 here are claude-code-workflow, so a flat top 10 is that project's
+# top 10 and the desktop, godot and showdown items never reach the top block.
+# 0 = no cap.
+top_per_project: 4
 notify_urgency: normal
 # Hard cap on items triaged per run (first-run backlog protection).
 max_score_per_run: 120

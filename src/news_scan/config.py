@@ -112,6 +112,9 @@ class Settings:
     breakout: BreakoutConfig = field(default_factory=BreakoutConfig)
     min_score: int = 60
     top_n: int = 10
+    # Seats in the top block any one project may take; the overflow goes to
+    # "Also above cutoff". 0 = no cap.
+    top_per_project: int = 4
     notify_urgency: str = "normal"
     max_score_per_run: int = 120
     deep_min_score: int = 72
@@ -224,6 +227,7 @@ def load_settings() -> Settings:
         ),
         min_score=int(raw.get("min_score", 60)),
         top_n=int(raw.get("top_n", 10)),
+        top_per_project=int(raw.get("top_per_project", 4)),
         notify_urgency=str(raw.get("notify_urgency", "normal")),
         max_score_per_run=int(raw.get("max_score_per_run", 120)),
         deep_min_score=int(raw.get("deep_min_score", 75)),
