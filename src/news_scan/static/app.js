@@ -104,10 +104,17 @@ function sourceTag(src) {
   return { "github-trending": "trending", "github-search": "new repo", "hn-front": "HN front", "hn-search": "HN search",
            "hn-top24": "HN top 24h", "hn-rising": "HN rising", "dive": "dive" }[src] || src;
 }
+// first_seen is stored in local time, so "today" has to be the local date
+// too: toISOString() is UTC and rolls over in the early evening here.
+function localDay(d) {
+  const pad = n => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
 function dayLabel(iso) {
   const d = (iso || "").slice(0, 10);
-  const today = new Date().toISOString().slice(0, 10);
-  const y = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
+  const now = new Date();
+  const today = localDay(now);
+  const y = localDay(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1));
   if (d === today) return `Today · ${d}`;
   if (d === y) return `Yesterday · ${d}`;
   return d;

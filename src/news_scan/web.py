@@ -168,7 +168,7 @@ def create_app() -> Flask:
         if request.args.get("breakouts_only") == "1":
             where.append("COALESCE(breakout, 0) = 1")
         if days:
-            where.append("julianday('now') - julianday(first_seen) <= ?")
+            where.append("julianday('now','localtime') - julianday(first_seen) <= ?")
             params.append(days)
         if project:
             where.append("COALESCE(project, 'general') = ?")
