@@ -139,7 +139,7 @@ def create_app() -> Flask:
             log.warning("initial data failed: %s", e)
             initial_items, initial_stats = [], {}
         return render_template("dashboard.html",
-                               initial=json.dumps({"items": initial_items, "stats": initial_stats}))
+                               initial={"items": initial_items, "stats": initial_stats})
 
     @app.get("/api/items")
     def list_items():

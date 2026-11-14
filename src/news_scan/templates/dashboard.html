@@ -120,7 +120,7 @@
   </div>
 </template>
 
-<script id="initial-data" type="application/json">{{ initial|safe }}</script>
+<script id="initial-data" type="application/json">{{ initial|tojson }}</script>
 <script src="{{ url_for('static', filename='app.js') }}"></script>
 </body>
 </html>
