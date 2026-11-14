@@ -162,6 +162,7 @@ function renderItem(it) {
 
   const detail = $(".detail", node);
   detail.hidden = !openFps.has(it.fingerprint);
+  $(".item-head", node).setAttribute("aria-expanded", openFps.has(it.fingerprint));
   const bl = $(".breakout-line", node);
   if (it.breakout && it.breakout_reason) { bl.textContent = `▲ Breakout: ${it.breakout_reason}`; bl.hidden = false; }
   $(".rationale", node).textContent = it.rationale || "";
@@ -219,7 +220,21 @@ function groupItems(its) {
   return entries.map(([k, v]) => [mode === "day" ? dayLabel(k) : k, v]);
 }
 
+// Every render rebuilds the list, which would drop keyboard focus onto <body>.
+// Note which control of which item had it, and hand it back afterwards.
+const FOCUSABLE = [".item-head", ".open", ".discussion", ".star", ".read", ".dismiss", ".reset", ".dive", ".discuss-claude", ".discuss-local"];
+function focusedControl() {
+  const el = document.activeElement;
+  const item = groupsEl.contains(el) ? el.closest(".item") : null;
+  const sel = item && FOCUSABLE.find(s => el.matches(s));
+  return sel ? { fp: item.dataset.fp, sel } : null;
+}
+function restoreFocus(f) {
+  if (f) $(`.item[data-fp="${CSS.escape(f.fp)}"] ${f.sel}`, groupsEl)?.focus({ preventScroll: true });
+}
+
 function render() {
+  const focused = focusedControl();
   groupsEl.innerHTML = "";
   if (!items.length) {
     groupsEl.innerHTML = '<p class="empty">Nothing matches. Loosen the filters, or wait for the next scan.</p>';
@@ -233,6 +248,7 @@ function render() {
     groupsEl.appendChild(renderGroup(name, its, meta));
   }
   applySelection();
+  restoreFocus(focused);
 }
 
 // ---- state + actions ---------------------------------------------------------
@@ -373,6 +389,8 @@ document.addEventListener("keydown", e => {
   if (e.key === "Escape") { if (inInput()) document.activeElement.blur(); return; }
   if (inInput()) return;
   if (e.ctrlKey || e.metaKey || e.altKey) return;
+  // Enter on a focused button or link activates that one, not the j/k selection.
+  if (e.key === "Enter" && document.activeElement?.closest("button, a")) return;
   const fp = selectedFp();
   const it = fp && itemByFp(fp);
   const move = d => {
