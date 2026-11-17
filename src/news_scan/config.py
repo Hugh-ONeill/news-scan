@@ -100,6 +100,16 @@ class BreakoutConfig:
 
 
 @dataclass
+class ScamConfig:
+    """Scam alerts (scam.py): a repo is flagged when all four hold. Set from
+    the 2026-11-16 blender-ai-copilot campaign: accounts 27-41 days old,
+    ~500 stars, no language, one release zip."""
+    enabled: bool = True
+    min_stars: int = 100             # bought stars are what gets a repo listed at all
+    owner_max_age_days: int = 60     # the owner account is at most this old
+
+
+@dataclass
 class DiscussConfig:
     """'Discuss' button: spin up a conversation about one item."""
     claude_model: str = "opus"
@@ -116,6 +126,7 @@ class Settings:
     sources: SourcesConfig
     discuss: DiscussConfig = field(default_factory=DiscussConfig)
     breakout: BreakoutConfig = field(default_factory=BreakoutConfig)
+    scam: ScamConfig = field(default_factory=ScamConfig)
     min_score: int = 60
     top_n: int = 10
     # Seats in the top block any one project may take; the overflow goes to
@@ -182,6 +193,11 @@ def _load_breakout(b: dict) -> BreakoutConfig:
     return BreakoutConfig(**{k: type(getattr(d, k))(b.get(k, getattr(d, k))) for k in d.__dataclass_fields__})
 
 
+def _load_scam(b: dict) -> ScamConfig:
+    d = ScamConfig()
+    return ScamConfig(**{k: type(getattr(d, k))(b.get(k, getattr(d, k))) for k in d.__dataclass_fields__})
+
+
 def load_settings() -> Settings:
     raw = _raw("settings.yaml")
     o = raw.get("ollama") or {}
@@ -232,6 +248,7 @@ def load_settings() -> Settings:
             reddit_limit=int(src.get("reddit_limit", srcd.reddit_limit)),
         ),
         breakout=_load_breakout(raw.get("breakout") or {}),
+        scam=_load_scam(raw.get("scam") or {}),
         discuss=DiscussConfig(
             claude_model=str(dc.get("claude_model", dd.claude_model)),
             claude_cwd=str(dc.get("claude_cwd") or dd.claude_cwd),  # bare ~ parses as null in YAML

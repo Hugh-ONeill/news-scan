@@ -109,6 +109,8 @@ def _collapse_subjects(out: list[dict]) -> list[dict]:
                 rep["rundown"] = rep.get("rundown") or o.get("rundown")
                 if not rep.get("breakout") and o.get("breakout"):
                     rep["breakout"], rep["breakout_reason"] = 1, o.get("breakout_reason")
+                if not rep.get("scam") and o.get("scam"):
+                    rep["scam"], rep["scam_reason"] = 1, o.get("scam_reason")
             rep["linked"] = [{"fingerprint": o["fingerprint"], "kind": o["kind"], "source": o["source"],
                               "title": o["title"], "hn_url": o.get("hn_url") or "", "score": o.get("score")}
                              for o in others]
@@ -167,6 +169,10 @@ def create_app() -> Flask:
         params.append(min_score)
         if request.args.get("breakouts_only") == "1":
             where.append("COALESCE(breakout, 0) = 1")
+        # Scam alerts (scam.py) are kept in the record but stay out of every
+        # view unless asked for; a breakout flag does not bring one back.
+        if request.args.get("show_scams") != "1":
+            where.append("COALESCE(scam, 0) = 0")
         if days:
             where.append("julianday('now','localtime') - julianday(first_seen) <= ?")
             params.append(days)
@@ -275,9 +281,13 @@ def create_app() -> Flask:
             breakouts_7d = con.execute(
                 "SELECT COUNT(*) FROM items WHERE breakout = 1 "
                 "AND julianday('now','localtime') - julianday(breakout_at) <= 7").fetchone()[0]
+            scams_7d = con.execute(
+                "SELECT COUNT(*) FROM items WHERE scam = 1 "
+                "AND julianday('now','localtime') - julianday(scam_at) <= 7").fetchone()[0]
             total = sum(by_status.values())
         return jsonify({"total": total, "by_status": by_status, "projects": projects,
-                        "unscored": unscored, "today": today_n, "breakouts_7d": breakouts_7d})
+                        "unscored": unscored, "today": today_n, "breakouts_7d": breakouts_7d,
+                        "scams_7d": scams_7d})
 
     return app
 

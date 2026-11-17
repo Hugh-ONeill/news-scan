@@ -38,6 +38,17 @@ def repo(full_name: str) -> dict:
     return get(f"{API}/repos/{full_name}", headers=_headers()).json()
 
 
+def user(login: str) -> dict:
+    """Account metadata; `created_at` is what scam.py reads."""
+    return get(f"{API}/users/{login}", headers=_headers()).json()
+
+
+def releases(full_name: str, per_page: int = 5) -> list[dict]:
+    """The newest releases with their assets. Empty list if the repo has none."""
+    out = get(f"{API}/repos/{full_name}/releases", params={"per_page": per_page}, headers=_headers()).json()
+    return out if isinstance(out, list) else []
+
+
 def readme(full_name: str) -> str:
     """Raw README text (markdown). Empty if the repo has none."""
     try:

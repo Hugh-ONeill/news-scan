@@ -69,6 +69,28 @@ runs.
 .venv/bin/news-scan breakouts --backfill 7
 ```
 
+## Scam alerts
+
+Star-botted repos that exist to get a release downloaded. Eight
+`blender-ai-copilot-*` repos (2026-11-16) were created within ten minutes of
+each other under month-old accounts, with ~500 stars each, no source code and
+one byte-identical release zip carrying an infostealer loader; triage scored
+them 77-83. A GitHub item is flagged when all four hold: at least
+`scam.min_stars` stars, no source language detected, an owner account at most
+`scam.owner_max_age_days` old, and a release that ships an archive or
+installer. Two API calls per repo that passes the first two.
+
+A flagged item is kept, not dropped. It keeps its triage score but gets no
+rundown, no dedup, no breakout and no notification; the dashboard hides it
+unless `⚠ show scam alerts` is on (off by default; red badge, pill in the
+header), and the report names it, unlinked, in a folded section at the foot.
+
+```
+.venv/bin/news-scan scams                  # list
+.venv/bin/news-scan scams --backfill 7     # re-check stored repos from the last 7 days
+.venv/bin/news-scan scams --clear owner/repo   # undo a false positive
+```
+
 ## The report
 
 Breakouts first, then a top block of `top_n` entries with at most

@@ -70,6 +70,9 @@
   <label title="Only items flagged as breaking out (big and near your interests)">
     <input type="checkbox" id="breakouts-only"> ▲ breakouts only
   </label>
+  <label title="Repos matching the scam pattern: new account, bought stars, no source, a release download. Hidden unless this is on.">
+    <input type="checkbox" id="show-scams"> ⚠ show scam alerts
+  </label>
   <label title="Expanding a New item marks it Read">
     <input type="checkbox" id="auto-read" checked> auto-read
   </label>
@@ -98,6 +101,7 @@
       <span class="status-tag"></span>
     </button>
     <div class="detail" hidden>
+      <p class="scam-line" hidden></p>
       <p class="breakout-line" hidden></p>
       <p class="rationale"></p>
       <ul class="why"></ul>

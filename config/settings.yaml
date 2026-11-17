@@ -142,3 +142,12 @@ breakout:
   gh_trending_stars_today: 1500   # ~p95 of trending
   min_relevance: 50
   watch_deep_max: 2           # rundowns per watch run for fresh breakouts
+
+# Scam alerts: a GitHub repo is flagged when ALL of these hold, plus "no source
+# language detected" and "a release ships an archive or installer". Flagged
+# items stay in the record; the dashboard hides them unless "show scam alerts"
+# is on, and the report lists them at the foot. See scam.py.
+scam:
+  enabled: true
+  min_stars: 100              # at least this many stars
+  owner_max_age_days: 60      # owner account at most this old

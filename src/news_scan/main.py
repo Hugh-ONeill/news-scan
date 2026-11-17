@@ -24,11 +24,12 @@ from .report import (Scored, entry, notify, notify_breakouts, notify_deferred, n
                      scored_from_row, write_report)
 from .resident import apply_resident
 from .breakout import detect as detect_breakout
+from .scam import detect as detect_scam
 from .sources import github_search, github_trending, hackernews, reddit
 from .sources.base import Item
 from .subject import subject_of
-from .store import (connect, count_unscored, fetch_rows, filter_new, flag_breakout, get_row, mark_notified,
-                    record_scored, record_unscored, row_to_item, set_rundown, set_scores,
+from .store import (clear_scam, connect, count_unscored, fetch_rows, filter_new, flag_breakout, flag_scam, get_row,
+                    mark_notified, record_scored, record_unscored, row_to_item, set_rundown, set_scores,
                     set_status, siblings, touch_seen, update_verdict)
 
 log = logging.getLogger("news_scan")
@@ -203,6 +204,8 @@ def flag_breakouts(con, items: list[Item], settings: Settings) -> list[str]:
         r = get_row(con, it.fingerprint)
         if r is None or r["relevance"] is None:
             continue  # not scored yet; the next pass that scores it will flag it
+        if r["scam"]:
+            continue  # bought stars are exactly what the velocity rule measures
         if int(r["relevance"]) < cfg.min_relevance:
             log.info("breakout below relevance floor: %s (%s, rel %s)", it.title, reason, r["relevance"])
             continue
@@ -213,9 +216,24 @@ def flag_breakouts(con, items: list[Item], settings: Settings) -> list[str]:
 
 
 def recent_breakouts(con, hours: int = 24) -> list[Scored]:
-    rows = fetch_rows(con, "breakout = 1 AND julianday('now', 'localtime') - julianday(breakout_at) <= ?",
+    rows = fetch_rows(con, "breakout = 1 AND COALESCE(scam, 0) = 0 "
+                           "AND julianday('now', 'localtime') - julianday(breakout_at) <= ?",
                       (hours / 24,), order="score DESC")
     return [scored_from_row(r) for r in rows]
+
+
+# ── scam alerts ───────────────────────────────────────────────────────────
+
+def detect_scams(items: list[Item], settings: Settings) -> dict[str, str]:
+    """fingerprint -> reason for the items matching the scam pattern (scam.py).
+    Detection only; the caller flags the rows once they are stored."""
+    out: dict[str, str] = {}
+    for it in items:
+        reason = detect_scam(it, settings.scam)
+        if reason:
+            log.warning("SCAM ALERT: %s (%s)", it.title, reason)
+            out[it.fingerprint] = reason
+    return out
 
 
 def dive_breakouts(settings: Settings, profile, con, fps: list[str], cap: int) -> int:
@@ -299,6 +317,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         new_items = [it for it in items if it.fingerprint in new_fps]
         touch_seen(con, [it for it in items if it.fingerprint not in new_fps])
         log.info("%d new, %d already seen", len(new_items), len(items) - len(new_items))
+        scams = detect_scams(new_items, settings)
 
         defer = args.no_llm or not _ollama_up(settings.ollama.host)
         if defer:
@@ -333,6 +352,14 @@ def cmd_run(args: argparse.Namespace) -> int:
                 continue
             scored.append(Scored(item=it, match=m))
 
+        # Scam alerts keep their triage score (it orders them when shown) but
+        # leave the run here: no dedup, no rundown, no breakout, no seat in
+        # the report's ranking, no notification.
+        for fp, reason in scams.items():
+            flag_scam(con, fp, reason)
+        scored = [s for s in scored if s.item.fingerprint not in scams]
+        scam_entries = [scored_from_row(r) for r in (get_row(con, fp) for fp in scams) if r is not None]
+
         if scored and settings.topic_dedup:
             folded = dedup.run(settings.ollama, con, scored, settings.min_score, settings.topic_dedup_max)
             if folded:
@@ -340,7 +367,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         dived = 0
         if scored and not args.no_deep:
             dived = deep_pass(settings, profile, con, scored)
-        mark_notified(con, [s.item.fingerprint for s in scored])
+        mark_notified(con, [s.item.fingerprint for s in scored] + list(scams))
 
         # Breakouts: every item this run touched, new or already stored, is
         # re-checked with today's numbers (a story scored at 40 pts yesterday
@@ -357,7 +384,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         log.info("nothing new; keeping existing report %s", report_path)
     else:
         report_path = write_report(scored, settings, deferred=len(new_items) if defer else 0,
-                                   backlog=backlog if defer else 0, breakouts=breakouts)
+                                   backlog=backlog if defer else 0, breakouts=breakouts, scams=scam_entries)
         log.info("report written: %s", report_path)
 
     if defer:
@@ -370,7 +397,8 @@ def cmd_run(args: argparse.Namespace) -> int:
     if not args.no_notify:
         notify(scored, settings, report_path, breakouts=[b for b in breakouts if b.item.fingerprint in fresh_breakouts])
     above = sum(1 for s in scored if s.match.score >= settings.min_score)
-    print(f"\nDone. {above} items above cutoff, {dived} rundowns. Report: {report_path}")
+    print(f"\nDone. {above} items above cutoff, {dived} rundowns"
+          + (f", {len(scams)} scam alert(s)" if scams else "") + f". Report: {report_path}")
     print(f"Dashboard: {WEB_URL}")
     if not args.no_open and above > 0:
         _ensure_web_running()
@@ -438,6 +466,10 @@ def cmd_watch(args: argparse.Namespace) -> int:
             why = f"{foreign} is loaded (someone else's session)" if foreign else "LLM unavailable"
             log.info("watch: %s; %d new candidates wait for the next watch", why, len(unscored))
             unscored = []
+        # A star-botted repo looks like a breakout by the numbers. It is not
+        # stored here; the morning run records and flags it.
+        scams = detect_scams(unscored, settings)
+        unscored = [it for it in unscored if it.fingerprint not in scams]
         for it in unscored:
             try:
                 m = score_subject(con, it, settings, profile)
@@ -480,6 +512,32 @@ def cmd_breakouts(args: argparse.Namespace) -> int:
             r = rows[s.item.fingerprint]
             print(f"{str(r['breakout_at'])[:16]}  {s.match.score:3d}  rel {s.match.relevance:3d}  {s.item.title[:70]}")
             print(f"{'':18}{r['breakout_reason']}  → {s.match.project}")
+    return 0
+
+
+def cmd_scams(args: argparse.Namespace) -> int:
+    """List scam alerts; --backfill N re-checks stored GitHub items first seen
+    in the last N days; --clear ITEM undoes a false positive."""
+    settings = load_settings()
+    with connect() as con:
+        if args.clear:
+            r = _row_for(con, args.clear)
+            if r is None:
+                print(f"no item matches {args.clear!r}")
+                return 1
+            clear_scam(con, r["fingerprint"])
+            print(f"cleared: {r['title']}")
+        if args.backfill:
+            rows = fetch_rows(con, "kind = 'github' AND COALESCE(scam, 0) = 0 "
+                                   "AND julianday('now','localtime') - julianday(first_seen) <= ?",
+                              (args.backfill,), order="first_seen")
+            found = detect_scams([row_to_item(r) for r in rows], settings)
+            for fp, reason in found.items():
+                flag_scam(con, fp, reason)
+            print(f"backfill: flagged {len(found)} of {len(rows)} stored repos from the last {args.backfill} days")
+        for r in fetch_rows(con, "scam = 1", order="scam_at DESC, title", limit=args.limit):
+            print(f"{str(r['scam_at'])[:16]}  {r['score'] if r['score'] is not None else '  -':>3}  {r['title'][:70]}")
+            print(f"{'':18}{r['scam_reason']}")
     return 0
 
 
@@ -816,6 +874,12 @@ def main(argv: list[str] | None = None) -> int:
     bo.add_argument("--backfill", type=int, default=0)
     bo.add_argument("--limit", type=int, default=30)
     bo.set_defaults(func=cmd_breakouts)
+
+    sc = sub.add_parser("scams", help="list scam alerts (--backfill N to re-check the last N days)")
+    sc.add_argument("--backfill", type=int, default=0)
+    sc.add_argument("--clear", default="", metavar="ITEM", help="unflag a false positive (fingerprint or title substring)")
+    sc.add_argument("--limit", type=int, default=50)
+    sc.set_defaults(func=cmd_scams)
 
     ds = sub.add_parser("discuss", help="open a conversation about an item (fingerprint or title substring)")
     ds.add_argument("item")

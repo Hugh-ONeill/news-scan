@@ -11,6 +11,7 @@ const groupByEl = $("#group-by");
 const qEl = $("#q");
 const autoReadEl = $("#auto-read");
 const breakoutsOnlyEl = $("#breakouts-only");
+const showScamsEl = $("#show-scams");
 const statusChecks = $$(".status-filter input[type=checkbox]");
 
 // ---- persistence of the control state -------------------------------------
@@ -20,6 +21,7 @@ function savePrefs() {
     localStorage.setItem(PREF_KEY, JSON.stringify({
       minScore: minScoreEl.value, days: daysEl.value, kind: kindEl.value,
       groupBy: groupByEl.value, autoRead: autoReadEl.checked, breakoutsOnly: breakoutsOnlyEl.checked,
+      showScams: showScamsEl.checked,
       statuses: statusChecks.filter(c => c.checked).map(c => c.value),
     }));
   } catch {}
@@ -34,6 +36,7 @@ function loadPrefs() {
     if (p.groupBy) groupByEl.value = p.groupBy;
     if (p.autoRead !== undefined) autoReadEl.checked = p.autoRead;
     if (p.breakoutsOnly !== undefined) breakoutsOnlyEl.checked = p.breakoutsOnly;
+    if (p.showScams !== undefined) showScamsEl.checked = p.showScams;
     if (Array.isArray(p.statuses)) statusChecks.forEach(c => { c.checked = p.statuses.includes(c.value); });
   } catch {}
 }
@@ -140,6 +143,7 @@ function renderItem(it) {
   node.classList.toggle("expanded", openFps.has(it.fingerprint));
   node.classList.toggle("dismissed", it.status === "dismissed");
   node.classList.toggle("breakout", !!it.breakout);
+  node.classList.toggle("scam", !!it.scam);
 
   const score = $(".score", node);
   score.textContent = it.score ?? "–";
@@ -147,6 +151,7 @@ function renderItem(it) {
 
   const title = $(".item-title", node);
   title.innerHTML =
+    (it.scam ? `<span class="scam-badge" title="${escape(it.scam_reason || "")}">⚠ scam alert</span>` : "") +
     (it.breakout ? '<span class="breakout-glyph" title="breakout">▲</span>' : "") +
     (it.status === "starred" ? '<span class="star-glyph">★</span>' : "") +
     escape(it.title) +
@@ -165,6 +170,11 @@ function renderItem(it) {
   $(".item-head", node).setAttribute("aria-expanded", openFps.has(it.fingerprint));
   const bl = $(".breakout-line", node);
   if (it.breakout && it.breakout_reason) { bl.textContent = `▲ Breakout: ${it.breakout_reason}`; bl.hidden = false; }
+  const sl = $(".scam-line", node);
+  if (it.scam) {
+    sl.textContent = `⚠ Scam alert: ${it.scam_reason || "matches the scam-repo pattern"}. Do not run what it ships.`;
+    sl.hidden = false;
+  }
   $(".rationale", node).textContent = it.rationale || "";
   $(".why", node).innerHTML = (it.why || []).map(w => `<li>${inline(w)}</li>`).join("");
   $(".subscores", node).textContent = it.score === null || it.score === undefined
@@ -244,7 +254,8 @@ function render() {
     const top = its[0]?.score ?? "–";
     const starred = its.filter(i => i.status === "starred").length;
     const bo = its.filter(i => i.breakout).length;
-    const meta = `${its.length} item${its.length === 1 ? "" : "s"} · top ${top}` + (bo ? ` · ${bo} ▲` : "") + (starred ? ` · ${starred} ★` : "");
+    const sc = its.filter(i => i.scam).length;
+    const meta = `${its.length} item${its.length === 1 ? "" : "s"} · top ${top}` + (bo ? ` · ${bo} ▲` : "") + (starred ? ` · ${starred} ★` : "") + (sc ? ` · ${sc} ⚠` : "");
     groupsEl.appendChild(renderGroup(name, its, meta));
   }
   applySelection();
@@ -342,6 +353,7 @@ function query() {
   statusChecks.filter(c => c.checked).forEach(c => p.append("status", c.value));
   if (qEl.value.trim()) p.set("q", qEl.value.trim());
   if (breakoutsOnlyEl.checked) p.set("breakouts_only", "1");
+  if (showScamsEl.checked) p.set("show_scams", "1");
   return p.toString();
 }
 
@@ -361,8 +373,10 @@ function renderStats(s) {
     `<span class="pill star">${bs.starred || 0} starred</span>`,
   ];
   if (s.breakouts_7d) pills.push(`<span class="pill breakout" id="breakout-pill" title="show only breakouts">▲ ${s.breakouts_7d} breakouts (7d)</span>`);
+  if (s.scams_7d) pills.push(`<span class="pill scam" id="scam-pill" title="show or hide scam alerts">⚠ ${s.scams_7d} scam alert${s.scams_7d === 1 ? "" : "s"} (7d)</span>`);
   if (s.unscored) pills.push(`<span class="pill warn">⏳ ${s.unscored} unscored</span>`);
   statsEl.innerHTML = pills.join("");
+  $("#scam-pill")?.addEventListener("click", () => { showScamsEl.checked = !showScamsEl.checked; load(); });
   $("#breakout-pill")?.addEventListener("click", () => { breakoutsOnlyEl.checked = !breakoutsOnlyEl.checked; load(); });
   const cur = projectEl.value;
   projectEl.innerHTML = '<option value="">all</option>' +
@@ -419,7 +433,7 @@ document.addEventListener("keydown", e => {
 
 // ---- wiring ----------------------------------------------------------------------
 loadPrefs();
-[minScoreEl, daysEl, projectEl, kindEl, groupByEl, breakoutsOnlyEl, ...statusChecks].forEach(el => el.addEventListener("change", load));
+[minScoreEl, daysEl, projectEl, kindEl, groupByEl, breakoutsOnlyEl, showScamsEl, ...statusChecks].forEach(el => el.addEventListener("change", load));
 autoReadEl.addEventListener("change", savePrefs);
 qEl.addEventListener("input", debounce(load, 200));
 

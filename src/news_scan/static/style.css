@@ -276,6 +276,23 @@ main { padding: 20px 24px 60px; }
 .item-title .breakout-glyph { color: var(--breakout); margin-right: 6px; }
 .item-meta .tag.breakout { color: var(--breakout); border-color: var(--breakout); }
 .detail .breakout-line { margin: 0 0 8px; color: var(--breakout); font-weight: 600; }
+/* ---- scam alerts ------------------------------------------------------------ */
+.stats .pill.scam { color: var(--bad); border-color: var(--bad); cursor: pointer; }
+.item.scam .item-head { box-shadow: inset 3px 0 0 var(--bad); }
+.item.scam.selected .item-head { box-shadow: inset 3px 0 0 var(--accent), inset 6px 0 0 var(--bad); }
+.item.scam .item-title { color: var(--subtext); }
+.item-title .scam-badge {
+  margin-right: 8px;
+  padding: 0 6px;
+  border: 1px solid var(--bad);
+  border-radius: 4px;
+  color: var(--bad);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.detail .scam-line { margin: 0 0 8px; color: var(--bad); font-weight: 600; }
+
 .item-meta .tag.linked { color: var(--good); border-color: var(--good); cursor: help; }
 .item-meta .tag.same { color: var(--subtext); border-style: dashed; cursor: help; }
 

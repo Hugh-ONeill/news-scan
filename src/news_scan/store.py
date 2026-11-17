@@ -72,6 +72,10 @@ MIGRATIONS: list[tuple[str, str]] = [
     # Topic dedup (2026-11-06): the primary row's fingerprint when this row
     # reports the same event as a better-scored one. See dedup.py.
     ("dup_of",          "ALTER TABLE items ADD COLUMN dup_of TEXT"),
+    # Scam alerts (2026-11-16): star-botted malware repos, see scam.py.
+    ("scam",            "ALTER TABLE items ADD COLUMN scam INTEGER DEFAULT 0"),
+    ("scam_reason",     "ALTER TABLE items ADD COLUMN scam_reason TEXT"),
+    ("scam_at",         "ALTER TABLE items ADD COLUMN scam_at TEXT"),
 ]
 
 # Idempotent data fixes, run on EVERY connect (never tied to column creation).
@@ -246,6 +250,25 @@ def flag_breakout(con: sqlite3.Connection, fingerprint: str, reason: str, at: st
     # Keep this row's reason current (numbers move); siblings keep theirs.
     con.execute("UPDATE items SET breakout_reason = ? WHERE fingerprint = ?", (reason, fingerprint))
     return not already
+
+
+def flag_scam(con: sqlite3.Connection, fingerprint: str, reason: str, at: str | None = None) -> bool:
+    """Mark an item (and its siblings: the HN post that links the repo) as a
+    scam alert. Returns True only the first time the subject is flagged."""
+    already = con.execute(
+        f"SELECT 1 FROM items WHERE {_SUBJECT_ROWS} AND COALESCE(scam, 0) = 1 LIMIT 1",
+        (fingerprint, fingerprint)).fetchone() is not None
+    con.execute(
+        f"UPDATE items SET scam = 1, scam_reason = ?, scam_at = COALESCE(scam_at, ?) WHERE {_SUBJECT_ROWS}",
+        (reason, at or _now(), fingerprint, fingerprint))
+    return not already
+
+
+def clear_scam(con: sqlite3.Connection, fingerprint: str) -> bool:
+    """Undo a false positive, subject-wide."""
+    cur = con.execute(f"UPDATE items SET scam = 0, scam_reason = NULL, scam_at = NULL WHERE {_SUBJECT_ROWS}",
+                      (fingerprint, fingerprint))
+    return cur.rowcount > 0
 
 
 def set_rundown(con: sqlite3.Connection, fingerprint: str, rundown: dict) -> None:

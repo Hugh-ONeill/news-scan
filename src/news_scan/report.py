@@ -21,6 +21,7 @@ class Scored:
     rundown: dict | None = None
     unscored: bool = False
     breakout_reason: str = ""
+    scam_reason: str = ""            # set when the item is a scam alert (scam.py)
     dup_of: str = ""                 # fingerprint of the entry this one folds into (dedup.py)
     also: list = field(default_factory=list)   # Scored folded into this one
 
@@ -153,11 +154,25 @@ def _breakout_lines(breakouts: list[Scored] | None) -> list[str]:
     return lines
 
 
+def _scam_lines(scams: list[Scored] | None) -> list[str]:
+    """Scam alerts close the report, folded, and are named without a link:
+    the point of these repos is to be clicked through to a download."""
+    if not scams:
+        return []
+    lines = [f"<details><summary>⚠ Scam alerts ({len(scams)})</summary>", "",
+             "_Matched the scam-repo pattern (scam.py). Hidden on the dashboard unless "
+             "\"show scam alerts\" is on. Do not run what they ship._", ""]
+    for s in sorted(scams, key=lambda s: s.item.title.casefold()):
+        lines.append(f"- `{s.item.title}`: {s.scam_reason}")
+    return lines + ["", "</details>", ""]
+
+
 def render_markdown(scored: list[Scored], settings: Settings, deferred: int = 0, backlog: int = 0,
-                    breakouts: list[Scored] | None = None) -> str:
+                    breakouts: list[Scored] | None = None, scams: list[Scored] | None = None) -> str:
     today = date.today().isoformat()
     breakouts = collapse_scored(list(breakouts or []))
     bo_lines = _breakout_lines(breakouts)
+    scam_lines = _scam_lines(scams)
     from .subject import subject_of
     bo_subjects = {subject_of(b.item.kind, b.item.fingerprint, b.item.url) for b in breakouts}
     if deferred or backlog:
@@ -168,7 +183,7 @@ def render_markdown(scored: list[Scored], settings: Settings, deferred: int = 0,
             f"once Ollama is back.", "",
         ]) + "\n"
     if not scored:
-        return "\n".join([f"# news-scan {today}", "", *bo_lines, "Nothing else new today.", ""]) + "\n"
+        return "\n".join([f"# news-scan {today}", "", *bo_lines, "Nothing else new today.", "", *scam_lines]) + "\n"
     # A breakout is listed once, in its own section; a subject once overall.
     scored = [s for s in collapse_scored(scored)
               if subject_of(s.item.kind, s.item.fingerprint, s.item.url) not in bo_subjects]
@@ -198,14 +213,16 @@ def render_markdown(scored: list[Scored], settings: Settings, deferred: int = 0,
         for s in below:
             lines += entry(s, compact=True)
         lines += ["</details>", ""]
+    lines += scam_lines
     return "\n".join(lines) + "\n"
 
 
 def write_report(scored: list[Scored], settings: Settings, deferred: int = 0, backlog: int = 0,
-                 breakouts: list[Scored] | None = None) -> str:
+                 breakouts: list[Scored] | None = None, scams: list[Scored] | None = None) -> str:
     REPORTS_DIR.mkdir(parents=True, exist_ok=True)
     path = REPORTS_DIR / f"{date.today().isoformat()}.md"
-    path.write_text(render_markdown(scored, settings, deferred=deferred, backlog=backlog, breakouts=breakouts))
+    path.write_text(render_markdown(scored, settings, deferred=deferred, backlog=backlog, breakouts=breakouts,
+                                    scams=scams))
     return str(path)
 
 
@@ -270,5 +287,6 @@ def scored_from_row(r: sqlite3.Row) -> Scored:
     keys = r.keys()
     reason = (r["breakout_reason"] or "") if "breakout" in keys and r["breakout"] else ""
     dup_of = (r["dup_of"] or "") if "dup_of" in keys else ""
+    scam = (r["scam_reason"] or "scam alert") if "scam" in keys and r["scam"] else ""
     return Scored(item=row_to_item(r), match=m, rundown=rd, unscored=r["score"] is None, breakout_reason=reason,
-                  dup_of=dup_of)
+                  scam_reason=scam, dup_of=dup_of)
