@@ -140,7 +140,11 @@ def update_verdict(con: sqlite3.Connection, fingerprint: str, m) -> None:
 @contextmanager
 def connect(path: Path = DB_PATH):
     path.parent.mkdir(parents=True, exist_ok=True)
-    con = sqlite3.connect(path)
+    # Autocommit: every statement commits by itself. One transaction for a
+    # whole run held the write lock through 90 minutes of scoring, so the
+    # dashboard's status and notes writes answered 500 "database is locked"
+    # until the scan ended (2026-11-15), and a crash lost every score.
+    con = sqlite3.connect(path, timeout=30.0, autocommit=True)
     con.row_factory = sqlite3.Row
     try:
         con.executescript(SCHEMA)
