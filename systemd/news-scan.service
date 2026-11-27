@@ -8,7 +8,7 @@ Type=oneshot
 WorkingDirectory=%h/Developer/news-scan
 # Hold a sleep inhibitor for the whole run: hypridle suspends after 30 min idle, which
 # would otherwise land mid-run and time out every in-flight request.
-ExecStart=systemd-inhibit --what=sleep --mode=block --why="news-scan daily run" %h/Developer/news-scan/run.sh
+ExecStart=%h/Developer/news-scan/systemd/inhibit-or-run.sh "news-scan daily run" %h/Developer/news-scan/run.sh
 # Make notify-send able to reach the user session
 Environment=DISPLAY=:0
 Environment=XDG_RUNTIME_DIR=/run/user/%U
