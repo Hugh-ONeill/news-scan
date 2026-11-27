@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 
 from .config import OllamaConfig, Profile, Settings
 from .matcher import _JSON_OBJ, post_with_retry
-from .sources import github_api, hackernews, reddit
+from .sources import github_api, hackernews
 from .sources.base import Item, get, html_to_text, trim
 
 log = logging.getLogger(__name__)
@@ -97,8 +97,10 @@ def _hn_comment_parts(hn_ids: list[str], settings: Settings) -> list[str]:
 
 
 def _reddit_parts(it: Item, settings: Settings, hn_ids: list[str]) -> list[str]:
-    """A Reddit post: its text, what it links (a repo's facts + README, or
-    the page), the thread's comments, and any HN threads about the subject."""
+    """A stored Reddit post (the source was removed 2026-11-27; Reddit closed
+    both its feeds and its API to new apps): its text, what it links (a repo's
+    facts + README, or the page), and any HN threads about the subject. The
+    thread's own comments are no longer reachable."""
     from .subject import repo_of_url
     parts: list[str] = []
     if it.summary:
@@ -116,8 +118,7 @@ def _reddit_parts(it: Item, settings: Settings, hn_ids: list[str]) -> list[str]:
                 parts.append(f"LINKED PAGE: not fetched (content-type {ctype})")
         except Exception as e:
             parts.append(f"LINKED PAGE: not fetched ({e})")
-    comments = reddit.top_comments(it.hn_url, settings.deep_comments)
-    parts.append(f"TOP COMMENTS (r/{it.meta.get('subreddit', '?')}):\n" + ("\n\n".join(comments) if comments else "(none)"))
+    parts.append(f"TOP COMMENTS (r/{it.meta.get('subreddit', '?')}): not available (Reddit is no longer fetched)")
     if hn_ids:
         parts += _hn_comment_parts(hn_ids, settings)
     return parts

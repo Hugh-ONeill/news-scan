@@ -1,7 +1,7 @@
 # news-scan
 
-Daily scan of GitHub trending, newly-starred GitHub repos, Hacker News and a
-few subreddits, scored against a personal interests profile by a local Ollama
+Daily scan of GitHub trending, newly-starred GitHub repos and Hacker News,
+scored against a personal interests profile by a local Ollama
 model. Sibling of `job-scan`, and runs right after it so the same Gemma is
 already warm.
 
@@ -115,16 +115,12 @@ Two passes borrowed from [Horizon](https://github.com/Thysrael/Horizon)
   thing, an earlier stage of the same story. `news-scan history <text>`
   shows what a rundown would be shown.
 
-## Reddit
+## Reddit (removed)
 
-The hot listing of each subreddit in `reddit_subreddits`, through Reddit's
-Atom feed: the one no-key endpoint that answers from here (the JSON and
-old.reddit HTML both sit behind a login wall). The feed carries no score, so
-a Reddit item earns no popularity bonus and cannot be a breakout; the hot
-listing is the filter. A post that links a repo joins that repo's subject.
-Unauthenticated feeds are rate-limited hard (one request a minute was seen
-after a burst), so requests are spaced out and a run with eight subreddits
-and a few thread feeds can spend ten minutes waiting; keep the list short.
+Reddit was a source from 2026-11-06 to 11-17, through its anonymous Atom
+feeds. Reddit shut those feeds off on 11-18 and has closed its API to new
+apps, so the source is gone. Items already stored still show on the
+dashboard and in history with their r/ tag and thread link.
 
 ## Subjects: one verdict per thing
 

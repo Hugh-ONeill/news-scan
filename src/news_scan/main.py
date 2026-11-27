@@ -25,7 +25,7 @@ from .report import (Scored, entry, notify, notify_breakouts, notify_deferred, n
 from .resident import apply_resident
 from .breakout import detect as detect_breakout
 from .scam import detect as detect_scam
-from .sources import github_search, github_trending, hackernews, reddit
+from .sources import github_search, github_trending, hackernews
 from .sources.base import Item
 from .subject import subject_of
 from .store import (clear_scam, connect, count_unscored, fetch_rows, filter_new, flag_breakout, flag_scam, get_row,
@@ -110,8 +110,6 @@ def collect(settings: Settings, profile, only: set[str] | None = None, watch: bo
     if s.hn_search and on("hn") and not watch:
         queries = s.hn_queries or profile.topics
         items += hackernews.search(queries, s.hn_search_hours, s.hn_search_min_points, s.hn_search_max_per_query)
-    if s.reddit and on("reddit") and not watch:
-        items += reddit.fetch(s.reddit_subreddits, s.reddit_sort, s.reddit_limit)
     merged: dict[str, Item] = {}
     for it in items:
         if it.fingerprint not in merged:

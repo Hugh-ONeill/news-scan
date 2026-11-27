@@ -69,12 +69,6 @@ class SourcesConfig:
     # A second, narrower repo search: the 7-day search above sorts by stars,
     # so week-old giants crowd out a repo that is hours old and climbing.
     github_recent_days: int = 3
-    # Reddit via its Atom feeds (sources/reddit.py): the hot listing of each
-    # subreddit, no score available, so the listing itself is the filter.
-    reddit: bool = True
-    reddit_subreddits: list[str] = field(default_factory=lambda: ["LocalLLaMA"])
-    reddit_sort: str = "hot"
-    reddit_limit: int = 25
 
 
 @dataclass
@@ -242,10 +236,6 @@ def load_settings() -> Settings:
             hn_rising_hours=int(src.get("hn_rising_hours", srcd.hn_rising_hours)),
             hn_rising_min_points=int(src.get("hn_rising_min_points", srcd.hn_rising_min_points)),
             github_recent_days=int(src.get("github_recent_days", srcd.github_recent_days)),
-            reddit=bool(src.get("reddit", srcd.reddit)),
-            reddit_subreddits=[str(x) for x in (src.get("reddit_subreddits") or srcd.reddit_subreddits)],
-            reddit_sort=str(src.get("reddit_sort", srcd.reddit_sort)),
-            reddit_limit=int(src.get("reddit_limit", srcd.reddit_limit)),
         ),
         breakout=_load_breakout(raw.get("breakout") or {}),
         scam=_load_scam(raw.get("scam") or {}),
